@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "astryx": {
+      "url": "https://astryx.atmeta.com/mcp",
+      "exposure": "direct",
+      "description": "Astryx (XDS) design system docs: search components/doc topics/templates and read full docs for one by name."
+    }
+  }
+}
