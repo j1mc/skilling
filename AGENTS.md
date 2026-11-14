@@ -33,3 +33,12 @@ RULES:
   docs authoring     build an integration package, and every field it holds
   upgrade --from <old version> --apply   run after a dependency bump
 <!-- ASTRYX:END -->
+
+## Commits
+
+`.githooks/commit-msg` rejects messages that exceed 72 columns: the subject
+line is a hard 72, body lines wrap at 72 (long unbreakable tokens such as URLs
+are allowed), and a blank line must separate subject from body. `core.hooksPath`
+points at `.githooks/` and `npm install` re-applies it via the `prepare` script,
+so a fresh clone or worktree is covered. Write the message wrapped at 72 rather
+than retrying: the hook prints the offending line numbers and lengths.

@@ -11,7 +11,8 @@
     "start": "NODE_ENV=production tsx src/server/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "doctor": "npx --no-install astryx doctor --built dist"
+    "doctor": "npx --no-install astryx doctor --built dist",
+    "prepare": "git config core.hooksPath .githooks || true"
   },
   "keywords": [],
   "author": "",

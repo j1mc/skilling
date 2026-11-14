@@ -1,0 +1,64 @@
+#!/bin/sh
+# Enforce commit message formatting at 72 columns.
+#
+# Rules:
+#   * subject (line 1)  <= 72 chars, always
+#   * body lines        <= 72 chars (unbreakable tokens such as URLs exempt)
+#   * blank line between the subject and the body
+#
+# Runs for every `git commit`, `--amend` and interactive-reword, so it catches
+# agents and humans alike. Bypass deliberately with `git commit --no-verify`.
+
+set -eu
+
+msg_file=${1:-}
+[ -n "$msg_file" ] && [ -r "$msg_file" ] || exit 0
+
+subject=$(sed -n '1p' "$msg_file")
+
+case "$subject" in
+	'' | '#'*) exit 0 ;;
+	'Merge '*) exit 0 ;;
+	'fixup! '* | 'squash! '*) exit 0 ;;
+esac
+
+problems=$(
+	awk '
+		/^# -+ >8 -+/ { exit }          # scissors: everything below is ignored
+		/^#/ { next }                   # other comment lines are not part of the message
+		{ sub(/\r$/, "") }
+
+		NR == 1 {
+			if (length($0) > 72)
+				printf "  subject: %d chars (max 72)\n", length($0)
+			next
+		}
+
+		NR == 2 && $0 !~ /^[ \t]*$/ {
+			printf "  line 2 must be blank before the body\n"
+		}
+
+		{
+			# Body lines: URLs do not count toward the width, and a line with
+			# no whitespace at all cannot be wrapped, so it is left alone.
+			stripped = $0
+			gsub(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^ \t]+/, "", stripped)
+			if ($0 ~ /[ \t]/ && length(stripped) > 72)
+				printf "  line %d: %d chars after URLs (max 72)\n", NR, length(stripped)
+		}
+	' "$msg_file"
+)
+
+if [ -n "$problems" ]; then
+	{
+		printf '\ncommit-msg: message does not fit 72 columns\n%s\n\n' "$problems"
+		printf 'Wrap every line at 72 characters, e.g.:\n\n'
+		printf '  fix(server): add llm adapters\n\n'
+		printf '  Serve a small JSON API for topics, workspace overview and\n'
+		printf '  settings over node:http, with zod-validated bodies.\n\n'
+		printf 'Fix: git commit --amend   (or reword during rebase)\n\n'
+	} >&2
+	exit 1
+fi
+
+exit 0
