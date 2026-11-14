@@ -1,0 +1,226 @@
+import { useMemo, useState, type ReactNode } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { AppShell } from "@astryxdesign/core/AppShell";
+import { Badge } from "@astryxdesign/core/Badge";
+import { CommandPalette } from "@astryxdesign/core/CommandPalette";
+import { Divider } from "@astryxdesign/core/Divider";
+import { useHotkeys } from "@astryxdesign/core/hooks";
+import { Icon } from "@astryxdesign/core/Icon";
+import { NavIcon } from "@astryxdesign/core/NavIcon";
+import {
+  SideNav,
+  SideNavHeading,
+  SideNavItem,
+  SideNavSection,
+} from "@astryxdesign/core/SideNav";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
+import { Text } from "@astryxdesign/core/Text";
+import { createStaticSource, type SearchableItem } from "@astryxdesign/core/Typeahead";
+import {
+  AcademicCapIcon,
+  BookOpenIcon,
+  Cog6ToothIcon,
+  HomeIcon,
+  RectangleStackIcon,
+  SparklesIcon,
+} from "@heroicons/react/24/outline";
+import {
+  AcademicCapIcon as AcademicCapSolidIcon,
+  BookOpenIcon as BookOpenSolidIcon,
+  Cog6ToothIcon as Cog6ToothSolidIcon,
+  HomeIcon as HomeSolidIcon,
+  RectangleStackIcon as RectangleStackSolidIcon,
+} from "@heroicons/react/24/solid";
+import { useWorkspace } from "../state/WorkspaceContext.js";
+
+export function AppShellFrame({ children }: { children: ReactNode }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { overview } = useWorkspace();
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  useHotkeys([
+    {
+      keys: "mod+k",
+      onPress: () => setPaletteOpen((open) => !open),
+      allowInInputs: true,
+    },
+  ]);
+
+  const dueCardsCount = overview?.dueCardsCount ?? 0;
+  const recentTopics = overview?.recentTopics ?? [];
+  const llmConfigured = overview?.llmConfigured ?? false;
+
+  const paletteSource = useMemo(() => {
+    const items: SearchableItem[] = [
+      {
+        id: "/",
+        label: "Today — Workspace Overview",
+        auxiliaryData: { group: "Navigation", aliases: ["home", "dashboard"] },
+      },
+      {
+        id: "/learn",
+        label: "Socratic Studio",
+        auxiliaryData: { group: "Navigation", aliases: ["tutor", "study", "chat"] },
+      },
+      {
+        id: "/review",
+        label: "Review Deck & Cohorts",
+        auxiliaryData: { group: "Navigation", aliases: ["flashcards", "fsrs", "spaced repetition"] },
+      },
+      {
+        id: "/kb",
+        label: "Topic Knowledgebase",
+        auxiliaryData: { group: "Navigation", aliases: ["notes", "docs", "articles"] },
+      },
+      {
+        id: "/settings",
+        label: "Settings — AI Provider & Retention",
+        auxiliaryData: { group: "Navigation", aliases: ["api", "gemini", "claude", "ollama", "theme"] },
+      },
+      ...recentTopics.map((topic) => ({
+        id: `/learn/${topic.id}`,
+        label: topic.title,
+        auxiliaryData: { group: "Topics", aliases: [topic.slug] },
+      })),
+    ];
+
+    return createStaticSource(items, {
+      keywords: (item) => {
+        const aux = item.auxiliaryData as { aliases?: string[] } | undefined;
+        return Array.isArray(aux?.aliases) ? aux.aliases : [];
+      },
+    });
+  }, [recentTopics]);
+
+  const pathname = location.pathname;
+
+  return (
+    <>
+      <AppShell
+        height="fill"
+        contentPadding={0}
+        sideNav={
+          <SideNav
+            aria-label="Primary navigation"
+            collapsible
+            resizable={{
+              defaultWidth: 276,
+              minWidth: 220,
+              maxWidth: 380,
+              autoSaveId: "skilling-sidenav",
+            }}
+            header={
+              <SideNavHeading
+                heading="Skilling"
+                subheading={overview ? `${overview.activeProvider} · ${overview.activeModel}` : undefined}
+                icon={<NavIcon icon={<Icon icon={SparklesIcon} size="sm" />} />}
+                headingHref="/"
+              />
+            }
+            footer={
+              <SideNavSection title="System" isHeaderHidden>
+                <SideNavItem
+                  label="Quick Jump (⌘K)"
+                  icon="search"
+                  onClick={() => setPaletteOpen(true)}
+                />
+                <SideNavItem
+                  label="Settings"
+                  href="/settings"
+                  icon={Cog6ToothIcon}
+                  selectedIcon={Cog6ToothSolidIcon}
+                  isSelected={pathname === "/settings"}
+                  endContent={
+                    <StatusDot
+                      variant={llmConfigured ? "success" : "warning"}
+                      label={llmConfigured ? "AI provider ready" : "AI setup needed"}
+                    />
+                  }
+                />
+              </SideNavSection>
+            }
+          >
+            <SideNavSection title="Workspace" isHeaderHidden>
+              <SideNavItem
+                label="Today"
+                href="/"
+                icon={HomeIcon}
+                selectedIcon={HomeSolidIcon}
+                isSelected={pathname === "/"}
+              />
+              <SideNavItem
+                label="Socratic Studio"
+                href="/learn"
+                icon={AcademicCapIcon}
+                selectedIcon={AcademicCapSolidIcon}
+                isSelected={pathname.startsWith("/learn")}
+              />
+              <SideNavItem
+                label="Review Deck"
+                href="/review"
+                icon={RectangleStackIcon}
+                selectedIcon={RectangleStackSolidIcon}
+                isSelected={pathname.startsWith("/review")}
+                endContent={
+                  dueCardsCount > 0 ? (
+                    <Badge variant="warning" label={String(dueCardsCount)} />
+                  ) : undefined
+                }
+              />
+              <SideNavItem
+                label="Knowledgebase"
+                href="/kb"
+                icon={BookOpenIcon}
+                selectedIcon={BookOpenSolidIcon}
+                isSelected={pathname.startsWith("/kb")}
+              />
+            </SideNavSection>
+
+            <Divider />
+
+            <SideNavSection title="Recent Topics">
+              {recentTopics.length === 0 ? (
+                <Text type="supporting" color="secondary">
+                  No topics started yet.
+                </Text>
+              ) : (
+                recentTopics.map((topic) => (
+                  <SideNavItem
+                    key={topic.id}
+                    label={topic.title}
+                    href={`/learn/${topic.id}`}
+                    isSelected={pathname === `/learn/${topic.id}`}
+                    endContent={
+                      <StatusDot
+                        variant={topic.tutorPhase === "completed" ? "success" : "accent"}
+                        label={
+                          topic.tutorPhase === "completed" ? "Mastered" : "In progress"
+                        }
+                      />
+                    }
+                  />
+                ))
+              )}
+            </SideNavSection>
+          </SideNav>
+        }
+      >
+        {children}
+      </AppShell>
+
+      <CommandPalette
+        isOpen={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        searchSource={paletteSource}
+        label="Jump to destination"
+        onValueChange={(target) => {
+          setPaletteOpen(false);
+          if (target) {
+            navigate(target);
+          }
+        }}
+      />
+    </>
+  );
+}
