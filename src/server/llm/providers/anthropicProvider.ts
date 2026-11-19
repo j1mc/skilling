@@ -6,6 +6,18 @@ import type {
   ProviderPromptRequest,
   ResolvedLLMConfig,
 } from "../types.js";
+import { getOrCreatePooledClient } from "./clientPool.js";
+
+function getAnthropicClient(config: ResolvedLLMConfig): Anthropic {
+  if (!config.apiKey) {
+    throw new Error("Missing Anthropic API key.");
+  }
+  const apiKey = config.apiKey;
+  return getOrCreatePooledClient(
+    ["anthropic", apiKey],
+    () => new Anthropic({ apiKey })
+  );
+}
 
 function toAnthropicMessages(
   messages: ProviderPromptRequest["messages"]
@@ -18,10 +30,7 @@ function toAnthropicMessages(
 
 export const anthropicProvider: ProviderAdapter = {
   async *streamText(config: ResolvedLLMConfig, request: ProviderPromptRequest) {
-    if (!config.apiKey) {
-      throw new Error("Missing Anthropic API key.");
-    }
-    const client = new Anthropic({ apiKey: config.apiKey });
+    const client = getAnthropicClient(config);
     const stream = await client.messages.create(
       {
         model: config.model,
@@ -48,10 +57,7 @@ export const anthropicProvider: ProviderAdapter = {
     request: ProviderPromptRequest,
     schema: z.ZodType<T>
   ): Promise<T> {
-    if (!config.apiKey) {
-      throw new Error("Missing Anthropic API key.");
-    }
-    const client = new Anthropic({ apiKey: config.apiKey });
+    const client = getAnthropicClient(config);
     const response = await client.messages.create(
       {
         model: config.model,
@@ -70,10 +76,7 @@ export const anthropicProvider: ProviderAdapter = {
   },
 
   async ping(config: ResolvedLLMConfig): Promise<{ model: string }> {
-    if (!config.apiKey) {
-      throw new Error("Missing Anthropic API key.");
-    }
-    const client = new Anthropic({ apiKey: config.apiKey });
+    const client = getAnthropicClient(config);
     await client.messages.create(
       {
         model: config.model,

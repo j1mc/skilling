@@ -6,6 +6,15 @@ import type {
   ProviderPromptRequest,
   ResolvedLLMConfig,
 } from "../types.js";
+import { getOrCreatePooledClient } from "./clientPool.js";
+
+function getGeminiClient(config: ResolvedLLMConfig): GoogleGenAI {
+  if (!config.apiKey) {
+    throw new Error("Missing Gemini API key.");
+  }
+  const apiKey = config.apiKey;
+  return getOrCreatePooledClient(["gemini", apiKey], () => new GoogleGenAI({ apiKey }));
+}
 
 function toGeminiContents(
   messages: ProviderPromptRequest["messages"]
@@ -18,10 +27,7 @@ function toGeminiContents(
 
 export const geminiProvider: ProviderAdapter = {
   async *streamText(config: ResolvedLLMConfig, request: ProviderPromptRequest) {
-    if (!config.apiKey) {
-      throw new Error("Missing Gemini API key.");
-    }
-    const ai = new GoogleGenAI({ apiKey: config.apiKey });
+    const ai = getGeminiClient(config);
     const stream = await ai.models.generateContentStream({
       model: config.model,
       contents: toGeminiContents(request.messages),
@@ -45,10 +51,7 @@ export const geminiProvider: ProviderAdapter = {
     request: ProviderPromptRequest,
     schema: z.ZodType<T>
   ): Promise<T> {
-    if (!config.apiKey) {
-      throw new Error("Missing Gemini API key.");
-    }
-    const ai = new GoogleGenAI({ apiKey: config.apiKey });
+    const ai = getGeminiClient(config);
     const response = await ai.models.generateContent({
       model: config.model,
       contents: toGeminiContents(request.messages),
@@ -66,10 +69,7 @@ export const geminiProvider: ProviderAdapter = {
   },
 
   async ping(config: ResolvedLLMConfig): Promise<{ model: string }> {
-    if (!config.apiKey) {
-      throw new Error("Missing Gemini API key.");
-    }
-    const ai = new GoogleGenAI({ apiKey: config.apiKey });
+    const ai = getGeminiClient(config);
     await ai.models.generateContent({
       model: config.model,
       contents: "Reply with OK.",

@@ -6,11 +6,27 @@ import type {
   TutorPhase,
 } from "../../shared/contracts.js";
 
+export type LLMTaskKind = "socratic" | "extraction" | "synthesis" | "ping";
+
+export interface BedrockProfileArns {
+  socratic?: string;
+  synthesis?: string;
+  extraction?: string;
+}
+
 export interface ResolvedLLMConfig {
   provider: LLMProviderId;
   model: string;
   baseUrl: string;
   apiKey?: string;
+  cloudMode?: boolean;
+  bedrockConfigured?: boolean;
+  allowedOpenaiBaseUrls?: string[];
+  modelSocratic?: string;
+  modelExtraction?: string;
+  modelSynthesis?: string;
+  fallbackConfig?: ResolvedLLMConfig;
+  bedrockProfileArns?: BedrockProfileArns;
 }
 
 export interface ChatTurnMessage {
@@ -38,6 +54,14 @@ export interface SocraticTurnInput {
   history: ChatTurnMessage[];
   userMessage: string;
   configOverride?: ResolvedLLMConfig;
+  signal?: AbortSignal;
+}
+
+export interface LlmTokenUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadInputTokens?: number;
+  cacheWriteInputTokens?: number;
 }
 
 export type SocraticStreamEvent =
@@ -48,9 +72,20 @@ export type SocraticStreamEvent =
       currentSubskillId?: string;
       difficultyBias?: number;
       subskills?: Array<{ id?: string; title: string; level: number }>;
-      misconceptions?: Array<{ subskillTitle: string; description: string; resolved?: boolean }>;
+      subskillCheck?: {
+        subskillId: string;
+        passed: boolean;
+        checkType: "unprompted_recall" | "guided" | "adversarial" | "interleaved";
+        newLevel: number;
+      };
+      misconceptions?: Array<{
+        subskillId?: string;
+        subskillTitle?: string;
+        description: string;
+        resolved?: boolean;
+      }>;
     }
-  | { type: "done"; fullText: string };
+  | { type: "done"; fullText: string; usage?: LlmTokenUsage };
 
 export interface FlashcardExtractionInput {
   topicTitle: string;
@@ -58,6 +93,7 @@ export interface FlashcardExtractionInput {
   transcript: ChatTurnMessage[];
   existingFronts: string[];
   configOverride?: ResolvedLLMConfig;
+  signal?: AbortSignal;
 }
 
 export interface CandidateFlashcard {
@@ -83,6 +119,7 @@ export interface KnowledgeSynthesisInput {
   resolvedMisconceptions: string[];
   sessionExcerpts: string[];
   configOverride?: ResolvedLLMConfig;
+  signal?: AbortSignal;
 }
 
 export interface SynthesisResult {
@@ -99,6 +136,7 @@ export interface ProviderPromptRequest {
   maxTokens?: number;
   temperature?: number;
   signal?: AbortSignal;
+  task?: LLMTaskKind;
 }
 
 export interface ProviderAdapter {

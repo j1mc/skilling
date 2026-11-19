@@ -9,7 +9,9 @@ import type {
 import {
   isProviderConfigured,
   resolveRuntimeLLMConfig,
+  resolveRuntimeLLMConfigAsync,
 } from "../settings/settingsRepo.js";
+import type { DataStore } from "./types.js";
 
 function slugifyTitle(title: string): string {
   const base = title
@@ -193,6 +195,31 @@ export function getWorkspaceOverview(
     dueCardsCount: dueRow.count ?? 0,
     readyCohortsCount: cohortRow.count ?? 0,
     kbArticlesCount: kbRow.count ?? 0,
+    recentTopics,
+    llmConfigured: isProviderConfigured(llmConfig),
+    activeProvider: llmConfig.provider,
+    activeModel: llmConfig.model,
+  };
+}
+
+export async function getWorkspaceOverviewAsync(
+  store: DataStore,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<WorkspaceOverview> {
+  const nowIso = new Date().toISOString();
+  const [counts, recentTopics, llmConfig] = await Promise.all([
+    store.getWorkspaceOverviewCounts(nowIso),
+    store.listTopics(10),
+    resolveRuntimeLLMConfigAsync(store, env),
+  ]);
+
+  return {
+    topicsCount: counts.topicsCount,
+    activeTopicsCount: counts.activeTopicsCount,
+    masteredTopicsCount: counts.masteredTopicsCount,
+    dueCardsCount: counts.dueCardsCount,
+    readyCohortsCount: counts.readyCohortsCount,
+    kbArticlesCount: counts.kbArticlesCount,
     recentTopics,
     llmConfigured: isProviderConfigured(llmConfig),
     activeProvider: llmConfig.provider,

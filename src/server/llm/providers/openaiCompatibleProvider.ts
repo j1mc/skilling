@@ -1,23 +1,39 @@
 import OpenAI from "openai";
 import type { z } from "zod";
 import { isLocalOpenAICompatibleUrl } from "../../settings/settingsRepo.js";
+import { validateCloudOpenAIBaseUrl } from "../../settings/urlAllowlist.js";
 import { parseAndValidateJson } from "../jsonUtils.js";
 import type {
   ProviderAdapter,
   ProviderPromptRequest,
   ResolvedLLMConfig,
 } from "../types.js";
+import { getOrCreatePooledClient } from "./clientPool.js";
 
 function buildClient(config: ResolvedLLMConfig): OpenAI {
-  const isLocal = isLocalOpenAICompatibleUrl(config.baseUrl);
+  const cloudMode = config.cloudMode === true || process.env.SKILLING_CLOUD_MODE === "true";
+  let effectiveBaseUrl = config.baseUrl;
+  if (cloudMode) {
+    effectiveBaseUrl = validateCloudOpenAIBaseUrl(config.baseUrl, {
+      allowedUrls: config.allowedOpenaiBaseUrls,
+      extraAllowedEnv: process.env.OPENAI_ALLOWED_HOSTS,
+    });
+  }
+
+  const isLocal = !cloudMode && isLocalOpenAICompatibleUrl(effectiveBaseUrl);
   const apiKey = config.apiKey?.trim() || (isLocal ? "ollama" : "");
   if (!apiKey) {
     throw new Error("Missing API key for OpenAI-compatible provider.");
   }
-  return new OpenAI({
-    apiKey,
-    baseURL: config.baseUrl,
-  });
+
+  return getOrCreatePooledClient(
+    ["openai_compatible", effectiveBaseUrl, apiKey],
+    () =>
+      new OpenAI({
+        apiKey,
+        baseURL: effectiveBaseUrl,
+      })
+  );
 }
 
 function toOpenAIMessages(

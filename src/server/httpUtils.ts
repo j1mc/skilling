@@ -1,6 +1,22 @@
 import fs from "node:fs";
 import type http from "node:http";
 import path from "node:path";
+import type { Readable } from "node:stream";
+
+export const DEFAULT_JSON_MAX_BYTES = 64 * 1024;
+export const LARGE_JSON_MAX_BYTES = 256 * 1024;
+export const DEFAULT_SSE_HEARTBEAT_MS = 15_000;
+
+export interface HttpResponseWriter {
+  readonly writableEnded: boolean;
+  writeHead(
+    statusCode: number,
+    headers?: Record<string, string | number | string[]>
+  ): unknown;
+  write(chunk: string | Uint8Array): boolean;
+  end(chunk?: string | Uint8Array): unknown;
+  once(event: "close" | "finish", listener: () => void): unknown;
+}
 
 export class HttpError extends Error {
   readonly status: number;
@@ -14,31 +30,54 @@ export class HttpError extends Error {
 }
 
 export function sendJson(
-  res: http.ServerResponse,
+  res: HttpResponseWriter,
   status: number,
-  payload: unknown
+  payload: unknown,
+  extraHeaders?: Record<string, string>
 ): void {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(body),
+    ...extraHeaders,
   });
   res.end(body);
 }
 
 export function sendError(
-  res: http.ServerResponse,
+  res: HttpResponseWriter,
   status: number,
   code: string,
-  message: string
+  message: string,
+  req?: Readable
 ): void {
-  sendJson(res, status, { error: { code, message } });
+  const extraHeaders: Record<string, string> | undefined =
+    status === 413 ? { Connection: "close" } : undefined;
+  if (status === 413 && req) {
+    res.once("finish", () => {
+      req.destroy();
+    });
+  }
+  sendJson(res, status, { error: { code, message } }, extraHeaders);
 }
 
 export async function readJsonBody(
-  req: http.IncomingMessage,
-  maxBytes = 1024 * 1024
+  req: Readable & { headers?: http.IncomingHttpHeaders },
+  maxBytes = DEFAULT_JSON_MAX_BYTES
 ): Promise<unknown> {
+  const contentLengthHeader = req.headers?.["content-length"];
+  const declaredLength =
+    typeof contentLengthHeader === "string"
+      ? Number(contentLengthHeader)
+      : NaN;
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    throw new HttpError(
+      413,
+      "PAYLOAD_TOO_LARGE",
+      `Request body exceeds ${maxBytes} byte limit.`
+    );
+  }
+
   const chunks: Buffer[] = [];
   let totalBytes = 0;
 
@@ -46,7 +85,11 @@ export async function readJsonBody(
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buf.length;
     if (totalBytes > maxBytes) {
-      throw new HttpError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 1 MB limit.");
+      throw new HttpError(
+        413,
+        "PAYLOAD_TOO_LARGE",
+        `Request body exceeds ${maxBytes} byte limit.`
+      );
     }
     chunks.push(buf);
   }
@@ -65,23 +108,63 @@ export async function readJsonBody(
 
 export interface SseStream {
   send(event: string, data: unknown): void;
+  comment(text: string): void;
   close(): void;
 }
 
-export function initSseStream(res: http.ServerResponse): SseStream {
+export function initSseStream(
+  res: HttpResponseWriter,
+  options: { heartbeatMs?: number } = {}
+): SseStream {
+  const heartbeatMs = options.heartbeatMs ?? DEFAULT_SSE_HEARTBEAT_MS;
+
   res.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",
     Connection: "keep-alive",
   });
+  res.write(": connected\n\n");
+
+  let closed = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+
+  const stopHeartbeat = () => {
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+
+  if (heartbeatMs > 0) {
+    timer = setInterval(() => {
+      if (closed || res.writableEnded) {
+        stopHeartbeat();
+        return;
+      }
+      res.write(": keepalive\n\n");
+    }, heartbeatMs);
+    timer.unref?.();
+  }
+
+  res.once("close", () => {
+    closed = true;
+    stopHeartbeat();
+  });
 
   return {
     send(event: string, data: unknown) {
-      if (res.writableEnded) return;
+      if (closed || res.writableEnded) return;
       res.write(`event: ${event}\n`);
       res.write(`data: ${JSON.stringify(data)}\n\n`);
     },
+    comment(text: string) {
+      if (closed || res.writableEnded) return;
+      res.write(`: ${text}\n\n`);
+    },
     close() {
+      if (closed) return;
+      closed = true;
+      stopHeartbeat();
       if (!res.writableEnded) {
         res.end();
       }
@@ -105,7 +188,7 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 export function tryServeStatic(
-  res: http.ServerResponse,
+  res: HttpResponseWriter,
   staticDir: string,
   pathname: string
 ): boolean {
@@ -114,10 +197,14 @@ export function tryServeStatic(
   }
 
   const resolvedRoot = path.resolve(staticDir);
-  const relPath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  const relPath =
+    pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
   const candidate = path.resolve(resolvedRoot, relPath);
 
-  if (!candidate.startsWith(resolvedRoot + path.sep) && candidate !== resolvedRoot) {
+  if (
+    !candidate.startsWith(resolvedRoot + path.sep) &&
+    candidate !== resolvedRoot
+  ) {
     sendError(res, 403, "FORBIDDEN", "Forbidden path");
     return true;
   }

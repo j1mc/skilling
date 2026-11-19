@@ -4,16 +4,27 @@ import {
   type LLMProviderId,
   type TestLLMResult,
 } from "../../shared/contracts.js";
+import { HttpError } from "../httpUtils.js";
 import { isProviderConfigured } from "../settings/settingsRepo.js";
+import { assertSpendCircuitClosed } from "../settings/ssmSecretsCache.js";
 import { formatProviderError } from "./jsonUtils.js";
 import { anthropicProvider } from "./providers/anthropicProvider.js";
+import {
+  bedrockProvider,
+  streamBedrockSocraticTurn,
+} from "./providers/bedrockProvider.js";
 import { geminiProvider } from "./providers/geminiProvider.js";
 import { openaiCompatibleProvider } from "./providers/openaiCompatibleProvider.js";
+import {
+  buildDynamicSocraticContext,
+  SOCRATIC_STATIC_SYSTEM_PROMPT,
+} from "./socraticPrompt.js";
 import type {
   CandidateFlashcard,
   FlashcardExtractionInput,
   KnowledgeSynthesisInput,
   LLMService,
+  LLMTaskKind,
   ProviderAdapter,
   ResolvedLLMConfig,
   SocraticStreamEvent,
@@ -22,10 +33,151 @@ import type {
 } from "./types.js";
 
 const PROVIDERS: Record<LLMProviderId, ProviderAdapter> = {
+  bedrock: bedrockProvider,
   gemini: geminiProvider,
   anthropic: anthropicProvider,
   openai_compatible: openaiCompatibleProvider,
 };
+
+const DEFAULT_TTFB_TIMEOUT_MS = 12_000;
+const DEFAULT_MAX_TURN_DURATION_MS = 95_000;
+const DEFAULT_CIRCUIT_FAILURE_THRESHOLD = 3;
+const DEFAULT_CIRCUIT_OPEN_MS = 60_000;
+
+interface ModelCircuitState {
+  consecutiveFailures: number;
+  openUntil: number;
+}
+
+const modelCircuits = new Map<string, ModelCircuitState>();
+
+export function resetLlmCircuitBreakersForTests(): void {
+  modelCircuits.clear();
+}
+
+function circuitKey(config: ResolvedLLMConfig): string {
+  return `${config.provider}:${config.model}`;
+}
+
+function isModelCircuitOpen(config: ResolvedLLMConfig, nowMs = Date.now()): boolean {
+  const entry = modelCircuits.get(circuitKey(config));
+  if (!entry) return false;
+  if (nowMs < entry.openUntil) return true;
+  if (entry.openUntil > 0 && nowMs >= entry.openUntil) {
+    modelCircuits.delete(circuitKey(config));
+  }
+  return false;
+}
+
+function recordModelSuccess(config: ResolvedLLMConfig): void {
+  modelCircuits.delete(circuitKey(config));
+}
+
+function recordModelTransientFailure(
+  config: ResolvedLLMConfig,
+  threshold: number,
+  openMs: number,
+  nowMs = Date.now()
+): void {
+  const key = circuitKey(config);
+  const current = modelCircuits.get(key) ?? {
+    consecutiveFailures: 0,
+    openUntil: 0,
+  };
+  const nextFailures = current.consecutiveFailures + 1;
+  modelCircuits.set(key, {
+    consecutiveFailures: nextFailures,
+    openUntil: nextFailures >= threshold ? nowMs + openMs : 0,
+  });
+}
+
+class TtfbTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`Upstream LLM TTFB timed out after ${ms}ms.`);
+    this.name = "TTFBTimeoutError";
+  }
+}
+
+export function isTransientFailoverError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  if (err instanceof HttpError) return false;
+
+  const record = err as {
+    name?: unknown;
+    code?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    $metadata?: { httpStatusCode?: number };
+    message?: unknown;
+  };
+
+  const name = typeof record.name === "string" ? record.name : "";
+  const code = typeof record.code === "string" ? record.code : "";
+  const message = typeof record.message === "string" ? record.message : "";
+  const httpStatus =
+    typeof record.status === "number"
+      ? record.status
+      : typeof record.statusCode === "number"
+        ? record.statusCode
+        : typeof record.$metadata?.httpStatusCode === "number"
+          ? record.$metadata.httpStatusCode
+          : undefined;
+
+  if (
+    name === "ValidationException" ||
+    name === "AccessDeniedException" ||
+    name === "UnauthorizedException"
+  ) {
+    return false;
+  }
+
+  if (
+    httpStatus === 400 ||
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    httpStatus === 404 ||
+    httpStatus === 422
+  ) {
+    return false;
+  }
+
+  if (
+    name === "ThrottlingException" ||
+    name === "ServiceUnavailableException" ||
+    name === "ModelTimeoutException" ||
+    name === "InternalServerException" ||
+    name === "ModelStreamErrorException" ||
+    name === "TTFBTimeoutError" ||
+    name === "TimeoutError"
+  ) {
+    return true;
+  }
+
+  if (
+    httpStatus === 429 ||
+    httpStatus === 500 ||
+    httpStatus === 502 ||
+    httpStatus === 503 ||
+    httpStatus === 504 ||
+    httpStatus === 529
+  ) {
+    return true;
+  }
+
+  if (
+    code === "ECONNRESET" ||
+    code === "ETIMEDOUT" ||
+    code === "ECONNREFUSED" ||
+    code === "EPIPE" ||
+    code === "UND_ERR_CONNECT_TIMEOUT"
+  ) {
+    return true;
+  }
+
+  return /(?:ThrottlingException|ServiceUnavailableException|ModelTimeoutException|429|503|504|529|ETIMEDOUT|ECONNRESET)/i.test(
+    message
+  );
+}
 
 const CandidateFlashcardsEnvelopeSchema = z.object({
   cards: z.array(
@@ -46,47 +198,226 @@ const SynthesisResultSchema = z.object({
   changeSummary: z.string().min(1),
 });
 
+export interface LLMServiceOptions {
+  env?: NodeJS.ProcessEnv;
+  ttfbTimeoutMs?: number;
+  maxTurnDurationMs?: number;
+  circuitFailureThreshold?: number;
+  circuitOpenMs?: number;
+}
+
+async function* streamExternalSocraticTurn(
+  config: ResolvedLLMConfig,
+  input: SocraticTurnInput,
+  signal: AbortSignal
+): AsyncIterable<SocraticStreamEvent> {
+  const adapter = PROVIDERS[config.provider];
+  const systemPrompt = `${SOCRATIC_STATIC_SYSTEM_PROMPT}\n\n${buildDynamicSocraticContext(input)}`;
+  const messages: Array<{ role: "user" | "assistant"; content: string }> = [
+    ...input.history.filter(
+      (m): m is { role: "user" | "assistant"; content: string } =>
+        m.role === "user" || m.role === "assistant"
+    ),
+    { role: "user", content: input.userMessage },
+  ];
+
+  let fullText = "";
+  for await (const delta of adapter.streamText(config, {
+    systemPrompt,
+    messages,
+    maxTokens: 1024,
+    signal,
+    task: "socratic",
+  })) {
+    fullText += delta;
+    yield { type: "text_delta", delta };
+  }
+  yield { type: "done", fullText };
+}
+
+function createAttemptSignal(
+  callerSignal: AbortSignal | undefined,
+  maxTurnDurationMs: number,
+  ttfbSignal: AbortSignal
+): AbortSignal {
+  const signals: AbortSignal[] = [
+    AbortSignal.timeout(maxTurnDurationMs),
+    ttfbSignal,
+  ];
+  if (callerSignal) {
+    signals.push(callerSignal);
+  }
+  return AbortSignal.any(signals);
+}
+
 export function createLLMService(
-  resolveConfig: () => ResolvedLLMConfig
+  resolveConfig: (
+    task?: LLMTaskKind
+  ) => ResolvedLLMConfig | Promise<ResolvedLLMConfig>,
+  options: LLMServiceOptions = {}
 ): LLMService {
+  const env = options.env ?? process.env;
+  const ttfbTimeoutMs = options.ttfbTimeoutMs ?? DEFAULT_TTFB_TIMEOUT_MS;
+  const maxTurnDurationMs =
+    options.maxTurnDurationMs ?? DEFAULT_MAX_TURN_DURATION_MS;
+  const circuitFailureThreshold =
+    options.circuitFailureThreshold ?? DEFAULT_CIRCUIT_FAILURE_THRESHOLD;
+  const circuitOpenMs = options.circuitOpenMs ?? DEFAULT_CIRCUIT_OPEN_MS;
+
+  async function runAttemptStream(
+    config: ResolvedLLMConfig,
+    input: SocraticTurnInput
+  ): Promise<AsyncGenerator<SocraticStreamEvent, void, unknown>> {
+    const ttfbController = new AbortController();
+    const attemptSignal = createAttemptSignal(
+      input.signal,
+      maxTurnDurationMs,
+      ttfbController.signal
+    );
+
+    const source =
+      config.provider === "bedrock"
+        ? streamBedrockSocraticTurn(config, { ...input, signal: attemptSignal })
+        : streamExternalSocraticTurn(config, input, attemptSignal);
+
+    const iterator = source[Symbol.asyncIterator]();
+
+    async function* guardedStream(): AsyncGenerator<
+      SocraticStreamEvent,
+      void,
+      unknown
+    > {
+      let receivedFirst = false;
+      let ttfbTimer: ReturnType<typeof setTimeout> | null = null;
+
+      try {
+        while (true) {
+          let nextResult: IteratorResult<SocraticStreamEvent>;
+
+          if (!receivedFirst) {
+            let rejectTtfb: ((err: Error) => void) | null = null;
+            const ttfbPromise = new Promise<never>((_, reject) => {
+              rejectTtfb = reject;
+            });
+            ttfbTimer = setTimeout(() => {
+              const timeoutErr = new TtfbTimeoutError(ttfbTimeoutMs);
+              ttfbController.abort(timeoutErr);
+              rejectTtfb?.(timeoutErr);
+            }, ttfbTimeoutMs);
+
+            try {
+              nextResult = await Promise.race([iterator.next(), ttfbPromise]);
+            } finally {
+              if (ttfbTimer !== null) {
+                clearTimeout(ttfbTimer);
+                ttfbTimer = null;
+              }
+            }
+          } else {
+            nextResult = await iterator.next();
+          }
+
+          if (nextResult.done) {
+            break;
+          }
+
+          const event = nextResult.value;
+          if (event.type === "text_delta" || event.type === "state_patch") {
+            receivedFirst = true;
+          }
+          yield event;
+        }
+      } finally {
+        if (ttfbTimer !== null) {
+          clearTimeout(ttfbTimer);
+        }
+        if (typeof iterator.return === "function") {
+          await iterator.return(undefined).catch(() => undefined);
+        }
+      }
+    }
+
+    return guardedStream();
+  }
+
   return {
     async *streamSocraticTurn(
       input: SocraticTurnInput
     ): AsyncIterable<SocraticStreamEvent> {
-      const config = input.configOverride ?? resolveConfig();
-      const adapter = PROVIDERS[config.provider];
+      await assertSpendCircuitClosed(env);
 
-      const systemPrompt = [
-        `You are a strict Socratic tutor guiding a learner on "${input.topicTitle}".`,
-        `Current phase: ${input.tutorPhase}. Target mastery: ${input.targetLevel}/5.`,
-        "Ask strictly one question at a time and stop after the question.",
-      ].join("\n");
+      const primaryConfig = input.configOverride ?? (await resolveConfig("socratic"));
+      const circuitTripped =
+        !input.configOverride &&
+        Boolean(primaryConfig.fallbackConfig) &&
+        isModelCircuitOpen(primaryConfig);
 
-      const messages: Array<{ role: "user" | "assistant"; content: string }> = [
-        ...input.history
-          .filter(
-            (m): m is { role: "user" | "assistant"; content: string } =>
-              m.role === "user" || m.role === "assistant"
-          ),
-        { role: "user", content: input.userMessage },
-      ];
+      const firstConfig =
+        circuitTripped && primaryConfig.fallbackConfig
+          ? primaryConfig.fallbackConfig
+          : primaryConfig;
+      const fallbackConfig =
+        !circuitTripped && !input.configOverride
+          ? primaryConfig.fallbackConfig
+          : undefined;
 
-      let fullText = "";
-      for await (const delta of adapter.streamText(config, {
-        systemPrompt,
-        messages,
-      })) {
-        fullText += delta;
-        yield { type: "text_delta", delta };
+      let emittedAnyEvent = false;
+      try {
+        const stream = await runAttemptStream(firstConfig, input);
+        for await (const event of stream) {
+          if (event.type === "text_delta" || event.type === "state_patch") {
+            emittedAnyEvent = true;
+          }
+          yield event;
+        }
+        recordModelSuccess(firstConfig);
+        return;
+      } catch (err) {
+        if (
+          input.signal?.aborted ||
+          !isTransientFailoverError(err)
+        ) {
+          throw err;
+        }
+
+        recordModelTransientFailure(
+          firstConfig,
+          circuitFailureThreshold,
+          circuitOpenMs
+        );
+
+        // Zero-byte-emitted SSE failover gate: never switch models once any chunk/patch left the server.
+        if (emittedAnyEvent || !fallbackConfig) {
+          throw err;
+        }
       }
-      yield { type: "done", fullText };
+
+      const fallbackStream = await runAttemptStream(fallbackConfig!, input);
+      for await (const event of fallbackStream) {
+        yield event;
+      }
+      recordModelSuccess(fallbackConfig!);
     },
 
     async extractFlashcardsFromSession(
       input: FlashcardExtractionInput
     ): Promise<CandidateFlashcard[]> {
-      const config = input.configOverride ?? resolveConfig();
-      const adapter = PROVIDERS[config.provider];
+      await assertSpendCircuitClosed(env);
+
+      const primaryConfig =
+        input.configOverride ?? (await resolveConfig("extraction"));
+      const circuitTripped =
+        !input.configOverride &&
+        Boolean(primaryConfig.fallbackConfig) &&
+        isModelCircuitOpen(primaryConfig);
+      const firstConfig =
+        circuitTripped && primaryConfig.fallbackConfig
+          ? primaryConfig.fallbackConfig
+          : primaryConfig;
+      const fallbackConfig =
+        !circuitTripped && !input.configOverride
+          ? primaryConfig.fallbackConfig
+          : undefined;
 
       const systemPrompt = [
         `Extract concise, non-duplicate spaced-repetition flashcards for "${input.topicTitle}".`,
@@ -100,22 +431,65 @@ export function createLLMService(
         transcript: input.transcript,
       });
 
-      const result = await adapter.generateJson(
-        config,
-        {
-          systemPrompt,
-          messages: [{ role: "user", content: userPayload }],
-        },
-        CandidateFlashcardsEnvelopeSchema
-      );
-      return result.cards;
+      const signal = input.signal
+        ? AbortSignal.any([
+            input.signal,
+            AbortSignal.timeout(maxTurnDurationMs),
+          ])
+        : AbortSignal.timeout(maxTurnDurationMs);
+
+      const execute = async (cfg: ResolvedLLMConfig) => {
+        const adapter = PROVIDERS[cfg.provider];
+        const res = await adapter.generateJson(
+          cfg,
+          {
+            systemPrompt,
+            messages: [{ role: "user", content: userPayload }],
+            maxTokens: 2048,
+            signal,
+            task: "extraction",
+          },
+          CandidateFlashcardsEnvelopeSchema
+        );
+        recordModelSuccess(cfg);
+        return res.cards;
+      };
+
+      try {
+        return await execute(firstConfig);
+      } catch (err) {
+        if (input.signal?.aborted || !isTransientFailoverError(err)) {
+          throw err;
+        }
+        recordModelTransientFailure(
+          firstConfig,
+          circuitFailureThreshold,
+          circuitOpenMs
+        );
+        if (!fallbackConfig) throw err;
+        return await execute(fallbackConfig);
+      }
     },
 
     async synthesizeSubskillSection(
       input: KnowledgeSynthesisInput
     ): Promise<SynthesisResult> {
-      const config = input.configOverride ?? resolveConfig();
-      const adapter = PROVIDERS[config.provider];
+      await assertSpendCircuitClosed(env);
+
+      const primaryConfig =
+        input.configOverride ?? (await resolveConfig("synthesis"));
+      const circuitTripped =
+        !input.configOverride &&
+        Boolean(primaryConfig.fallbackConfig) &&
+        isModelCircuitOpen(primaryConfig);
+      const firstConfig =
+        circuitTripped && primaryConfig.fallbackConfig
+          ? primaryConfig.fallbackConfig
+          : primaryConfig;
+      const fallbackConfig =
+        !circuitTripped && !input.configOverride
+          ? primaryConfig.fallbackConfig
+          : undefined;
 
       const systemPrompt = [
         `Synthesize mastered knowledge for subskill "${input.subskillTitle}" under topic "${input.topicTitle}".`,
@@ -125,25 +499,59 @@ export function createLLMService(
         'Return JSON: {"sectionTitle":"...","bodyMarkdown":"...","pitfallsMarkdown":"...","overviewDeltaMarkdown":"...","changeSummary":"..."}',
       ].join("\n");
 
-      const result = await adapter.generateJson(
-        config,
-        {
-          systemPrompt,
-          messages: [{ role: "user", content: JSON.stringify(input) }],
-        },
-        SynthesisResultSchema
-      );
-      return result;
+      const signal = input.signal
+        ? AbortSignal.any([
+            input.signal,
+            AbortSignal.timeout(maxTurnDurationMs),
+          ])
+        : AbortSignal.timeout(maxTurnDurationMs);
+
+      const execute = async (cfg: ResolvedLLMConfig) => {
+        const adapter = PROVIDERS[cfg.provider];
+        const res = await adapter.generateJson(
+          cfg,
+          {
+            systemPrompt,
+            messages: [{ role: "user", content: JSON.stringify(input) }],
+            maxTokens: 3072,
+            signal,
+            task: "synthesis",
+          },
+          SynthesisResultSchema
+        );
+        recordModelSuccess(cfg);
+        return res;
+      };
+
+      try {
+        return await execute(firstConfig);
+      } catch (err) {
+        if (input.signal?.aborted || !isTransientFailoverError(err)) {
+          throw err;
+        }
+        recordModelTransientFailure(
+          firstConfig,
+          circuitFailureThreshold,
+          circuitOpenMs
+        );
+        if (!fallbackConfig) throw err;
+        return await execute(fallbackConfig);
+      }
     },
 
     async testConnection(config: ResolvedLLMConfig): Promise<TestLLMResult> {
+      await assertSpendCircuitClosed(env);
+
       if (!isProviderConfigured(config)) {
         return {
           ok: false,
           provider: config.provider,
           model: config.model,
           latencyMs: 0,
-          message: `Missing API key for ${config.provider}. Add an API key or use a local endpoint (e.g. http://localhost:11434/v1).`,
+          message:
+            config.cloudMode
+              ? `Missing SSM credential for ${config.provider}. Configure /skilling/prod/providers/${config.provider === "openai_compatible" ? "openai" : config.provider}/api-key or switch to Amazon Bedrock.`
+              : `Missing API key for ${config.provider}. Add an API key or use a local endpoint (e.g. http://localhost:11434/v1).`,
         };
       }
 
@@ -159,6 +567,9 @@ export function createLLMService(
           message: `Connected to ${config.provider} (${res.model})`,
         };
       } catch (err) {
+        if (err instanceof HttpError) {
+          throw err;
+        }
         return {
           ok: false,
           provider: config.provider,

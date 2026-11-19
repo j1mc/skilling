@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const LLMProviderIdSchema = z.enum([
+  "bedrock",
   "gemini",
   "anthropic",
   "openai_compatible",
@@ -67,6 +68,7 @@ export const KbRevisionTriggerSchema = z.enum([
 export type KbRevisionTrigger = z.infer<typeof KbRevisionTriggerSchema>;
 
 export const DEFAULT_MODELS_BY_PROVIDER: Record<LLMProviderId, string> = {
+  bedrock: "us.anthropic.claude-sonnet-4-6",
   gemini: "gemini-2.5-pro",
   anthropic: "claude-sonnet-4-5",
   openai_compatible: "gpt-4.1",
@@ -76,19 +78,27 @@ export const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
 
 export const ProviderKeyStatusSchema = z.object({
   configured: z.boolean(),
-  source: z.enum(["db", "env", "none"]),
+  source: z.enum(["db", "env", "ssm", "iam", "none"]),
   hint: z.string().nullable(),
 });
 export type ProviderKeyStatus = z.infer<typeof ProviderKeyStatusSchema>;
 
 export const PublicSettingsSchema = z.object({
+  cloudMode: z.boolean(),
   llmProvider: LLMProviderIdSchema,
   llmModel: z.string(),
+  llmModelSocratic: z.string().nullable().optional(),
+  llmModelExtraction: z.string().nullable().optional(),
+  llmModelSynthesis: z.string().nullable().optional(),
+  fallbackProvider: LLMProviderIdSchema.nullable(),
+  fallbackModel: z.string().nullable(),
   openaiBaseUrl: z.string(),
+  allowedOpenaiBaseUrls: z.array(z.string()),
   retentionPreset: RetentionPresetSchema,
   themeSlug: z.string(),
   colorMode: ColorModeSchema,
   keys: z.object({
+    bedrock: ProviderKeyStatusSchema,
     gemini: ProviderKeyStatusSchema,
     anthropic: ProviderKeyStatusSchema,
     openaiCompatible: ProviderKeyStatusSchema,
@@ -99,6 +109,11 @@ export type PublicSettings = z.infer<typeof PublicSettingsSchema>;
 export const UpdateSettingsInputSchema = z.object({
   llmProvider: LLMProviderIdSchema.optional(),
   llmModel: z.string().trim().min(1).max(200).optional(),
+  llmModelSocratic: z.string().trim().max(200).nullable().optional(),
+  llmModelExtraction: z.string().trim().max(200).nullable().optional(),
+  llmModelSynthesis: z.string().trim().max(200).nullable().optional(),
+  fallbackProvider: LLMProviderIdSchema.nullable().optional(),
+  fallbackModel: z.string().trim().max(200).nullable().optional(),
   openaiBaseUrl: z.string().trim().max(500).optional(),
   retentionPreset: RetentionPresetSchema.optional(),
   themeSlug: z.string().trim().min(1).max(64).optional(),
