@@ -22,6 +22,7 @@ import {
   SegmentedControlItem,
 } from "@astryxdesign/core/SegmentedControl";
 import { Selector } from "@astryxdesign/core/Selector";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
@@ -47,23 +48,42 @@ const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: "appearance", label: "Appearance" },
 ];
 
-const PROVIDER_OPTIONS = [
-  {
-    value: "gemini",
-    label: "Google Gemini (@google/genai)",
-    description: "Recommended for Socratic dialogue & knowledge synthesis",
-  },
-  {
-    value: "anthropic",
-    label: "Anthropic Claude",
-    description: "Claude models via @anthropic-ai/sdk",
-  },
-  {
-    value: "openai_compatible",
-    label: "OpenAI / Local Ollama",
-    description: "Any OpenAI-compatible API endpoint",
-  },
-];
+function buildProviderOptions(cloudMode: boolean) {
+  return [
+    {
+      value: "bedrock",
+      label: "Amazon Bedrock (IAM Role)",
+      description:
+        "Regional inference profiles via AWS IAM (Converse + 1h prompt cache)",
+    },
+    {
+      value: "gemini",
+      label: "Google Gemini (@google/genai)",
+      description: "Recommended for Socratic dialogue & knowledge synthesis",
+    },
+    {
+      value: "anthropic",
+      label: "Anthropic Claude",
+      description: "Claude models via @anthropic-ai/sdk",
+    },
+    {
+      value: "openai_compatible",
+      label: cloudMode
+        ? "OpenAI-Compatible HTTPS API"
+        : "OpenAI / Local Ollama",
+      description: cloudMode
+        ? "Allowlisted OpenAI-compatible HTTPS endpoints"
+        : "Any OpenAI-compatible API endpoint",
+    },
+  ];
+}
+
+function formatLocalSource(source: ProviderKeyStatus["source"]): string {
+  if (source === "db") return "saved in local database";
+  if (source === "ssm") return "loaded from SSM";
+  if (source === "iam") return "IAM role";
+  return "loaded from environment";
+}
 
 function keyStatusBanner(
   status: ProviderKeyStatus | undefined,
@@ -75,11 +95,9 @@ function keyStatusBanner(
       message: `No ${providerLabel} key configured yet.`,
     };
   }
-  const sourceText =
-    status.source === "db" ? "saved in local database" : "loaded from environment";
   return {
     type: "success",
-    message: `Configured (${status.hint ?? "present"}, ${sourceText}). Leave blank to keep existing key.`,
+    message: `Configured (${status.hint ?? "present"}, ${formatLocalSource(status.source)}). Leave blank to keep existing key.`,
   };
 }
 
@@ -88,9 +106,15 @@ export function SettingsPage() {
   const { settings, applySettings } = useWorkspace();
   const toast = useToast();
 
+  const isCloud = settings?.cloudMode === true;
+
   const [activeSection, setActiveSection] = useState<SettingsSection>("ai");
   const [llmProvider, setLlmProvider] = useState<LLMProviderId>("gemini");
   const [llmModel, setLlmModel] = useState(DEFAULT_MODELS_BY_PROVIDER.gemini);
+  const [fallbackProvider, setFallbackProvider] = useState<"none" | LLMProviderId>(
+    "none"
+  );
+  const [fallbackModel, setFallbackModel] = useState("");
   const [openaiBaseUrl, setOpenaiBaseUrl] = useState(DEFAULT_OPENAI_BASE_URL);
   const [retentionPreset, setRetentionPreset] =
     useState<RetentionPreset>("standard");
@@ -109,11 +133,34 @@ export function SettingsPage() {
     if (!settings) return;
     setLlmProvider(settings.llmProvider);
     setLlmModel(settings.llmModel);
+    setFallbackProvider(settings.fallbackProvider ?? "none");
+    setFallbackModel(settings.fallbackModel ?? "");
     setOpenaiBaseUrl(settings.openaiBaseUrl);
     setRetentionPreset(settings.retentionPreset);
     setThemeSlug(settings.themeSlug);
     setColorMode(settings.colorMode);
   }, [settings]);
+
+  const providerOptions = buildProviderOptions(isCloud);
+  const fallbackOptions = [
+    {
+      value: "none",
+      label: "None (disable automatic failover)",
+      description: "Only invoke the active provider",
+    },
+    ...providerOptions,
+  ];
+
+  const allowedOpenaiUrls =
+    settings?.allowedOpenaiBaseUrls && settings.allowedOpenaiBaseUrls.length > 0
+      ? settings.allowedOpenaiBaseUrls
+      : [DEFAULT_OPENAI_BASE_URL];
+
+  const effectiveOpenaiBaseUrl = isCloud
+    ? allowedOpenaiUrls.includes(openaiBaseUrl)
+      ? openaiBaseUrl
+      : allowedOpenaiUrls[0]
+    : openaiBaseUrl.trim() || DEFAULT_OPENAI_BASE_URL;
 
   function handleProviderChange(nextValue: string) {
     const nextProvider = nextValue as LLMProviderId;
@@ -125,6 +172,23 @@ export function SettingsPage() {
     setTestResult(null);
   }
 
+  function handleFallbackProviderChange(nextValue: string) {
+    if (nextValue === "none") {
+      setFallbackProvider("none");
+      setFallbackModel("");
+      return;
+    }
+    const nextProvider = nextValue as LLMProviderId;
+    const prevDefault =
+      fallbackProvider !== "none"
+        ? DEFAULT_MODELS_BY_PROVIDER[fallbackProvider]
+        : "";
+    setFallbackProvider(nextProvider);
+    if (!fallbackModel.trim() || fallbackModel === prevDefault) {
+      setFallbackModel(DEFAULT_MODELS_BY_PROVIDER[nextProvider]);
+    }
+  }
+
   async function handleSave() {
     setIsSaving(true);
     try {
@@ -133,18 +197,30 @@ export function SettingsPage() {
         anthropic?: string | null;
         openaiCompatible?: string | null;
       } = {};
-      if (geminiKeyInput.trim()) apiKeys.gemini = geminiKeyInput.trim();
-      if (anthropicKeyInput.trim()) apiKeys.anthropic = anthropicKeyInput.trim();
-      if (openaiKeyInput.trim()) apiKeys.openaiCompatible = openaiKeyInput.trim();
+      if (!isCloud) {
+        if (geminiKeyInput.trim()) apiKeys.gemini = geminiKeyInput.trim();
+        if (anthropicKeyInput.trim())
+          apiKeys.anthropic = anthropicKeyInput.trim();
+        if (openaiKeyInput.trim())
+          apiKeys.openaiCompatible = openaiKeyInput.trim();
+      }
 
       const updated = await updateSettings({
         llmProvider,
         llmModel: llmModel.trim() || DEFAULT_MODELS_BY_PROVIDER[llmProvider],
-        openaiBaseUrl: openaiBaseUrl.trim() || DEFAULT_OPENAI_BASE_URL,
+        fallbackProvider:
+          fallbackProvider === "none" ? null : fallbackProvider,
+        fallbackModel:
+          fallbackProvider === "none"
+            ? null
+            : fallbackModel.trim() ||
+              DEFAULT_MODELS_BY_PROVIDER[fallbackProvider],
+        openaiBaseUrl: effectiveOpenaiBaseUrl,
         retentionPreset,
         themeSlug,
         colorMode,
-        apiKeys: Object.keys(apiKeys).length > 0 ? apiKeys : undefined,
+        apiKeys:
+          !isCloud && Object.keys(apiKeys).length > 0 ? apiKeys : undefined,
       });
 
       applySettings(updated);
@@ -196,16 +272,21 @@ export function SettingsPage() {
     setTestResult(null);
     try {
       const activeOverrideKey =
-        llmProvider === "gemini"
-          ? geminiKeyInput.trim()
-          : llmProvider === "anthropic"
-            ? anthropicKeyInput.trim()
-            : openaiKeyInput.trim();
+        isCloud || llmProvider === "bedrock"
+          ? ""
+          : llmProvider === "gemini"
+            ? geminiKeyInput.trim()
+            : llmProvider === "anthropic"
+              ? anthropicKeyInput.trim()
+              : openaiKeyInput.trim();
 
       const result = await testLLMConnection({
         provider: llmProvider,
         model: llmModel.trim() || DEFAULT_MODELS_BY_PROVIDER[llmProvider],
-        baseUrl: openaiBaseUrl.trim() || DEFAULT_OPENAI_BASE_URL,
+        baseUrl:
+          llmProvider === "openai_compatible"
+            ? effectiveOpenaiBaseUrl
+            : undefined,
         apiKey: activeOverrideKey || undefined,
       });
       setTestResult(result);
@@ -226,6 +307,76 @@ export function SettingsPage() {
     value: slug,
     label: slug.charAt(0).toUpperCase() + slug.slice(1),
   }));
+
+  const cloudCredentialRows: Array<{
+    id: string;
+    label: string;
+    description: string;
+    status: ProviderKeyStatus | undefined;
+  }> = [
+    {
+      id: "bedrock",
+      label: "Amazon Bedrock",
+      description: "Authenticated via Lambda IAM execution role",
+      status: settings?.keys.bedrock,
+    },
+    {
+      id: "gemini",
+      label: "Google Gemini",
+      description: "SSM: /skilling/prod/providers/gemini/api-key",
+      status: settings?.keys.gemini,
+    },
+    {
+      id: "anthropic",
+      label: "Anthropic Claude",
+      description: "SSM: /skilling/prod/providers/anthropic/api-key",
+      status: settings?.keys.anthropic,
+    },
+    {
+      id: "openaiCompatible",
+      label: "OpenAI-Compatible",
+      description: "SSM: /skilling/prod/providers/openai/api-key",
+      status: settings?.keys.openaiCompatible,
+    },
+  ];
+
+  const localKeyFields: Array<{
+    field: "gemini" | "anthropic" | "openaiCompatible";
+    label: string;
+    placeholder: string;
+    value: string;
+    onChange: (next: string) => void;
+    status: ProviderKeyStatus | undefined;
+    clearLabel: string;
+  }> = [
+    {
+      field: "gemini",
+      label: "Gemini API Key",
+      placeholder: "Enter new Gemini API key to save",
+      value: geminiKeyInput,
+      onChange: setGeminiKeyInput,
+      status: settings?.keys.gemini,
+      clearLabel: "Gemini",
+    },
+    {
+      field: "anthropic",
+      label: "Anthropic API Key",
+      placeholder: "Enter new Anthropic API key to save",
+      value: anthropicKeyInput,
+      onChange: setAnthropicKeyInput,
+      status: settings?.keys.anthropic,
+      clearLabel: "Anthropic",
+    },
+    {
+      field: "openaiCompatible",
+      label: "OpenAI-Compatible API Key",
+      placeholder: "Enter API key (optional for localhost Ollama)",
+      value: openaiKeyInput,
+      onChange: setOpenaiKeyInput,
+      status: settings?.keys.openaiCompatible,
+      clearLabel: "OpenAI-compatible",
+    },
+  ];
 
   return (
     <Layout
@@ -290,16 +441,16 @@ export function SettingsPage() {
                   <VStack gap={1}>
                     <Heading level={2}>Model & Provider</Heading>
                     <Text type="supporting" color="secondary">
-                      Select the LLM powering Socratic tutoring, flashcard
-                      extraction, and Knowledgebase synthesis. Keys are stored
-                      and used exclusively on the local server.
+                      Select the primary and optional fallback LLMs powering
+                      Socratic tutoring, flashcard extraction, and
+                      Knowledgebase synthesis.
                     </Text>
                   </VStack>
 
                   <FormLayout direction="vertical">
                     <Selector
                       label="Active provider"
-                      options={PROVIDER_OPTIONS}
+                      options={providerOptions}
                       value={llmProvider}
                       onChange={handleProviderChange}
                       width="100%"
@@ -307,20 +458,53 @@ export function SettingsPage() {
 
                     <TextInput
                       label="Model ID"
-                      description="Examples: gemini-2.5-pro, claude-sonnet-4-5, gpt-4.1, or llama3.2 (Ollama)."
+                      description="Examples: us.anthropic.claude-sonnet-4-6, gemini-2.5-pro, claude-sonnet-4-5, gpt-4.1, or llama3.2 (Ollama)."
                       value={llmModel}
                       onChange={setLlmModel}
                       width="100%"
                     />
 
-                    <TextInput
-                      label="OpenAI-compatible Base URL"
-                      type="url"
-                      description="Used when OpenAI / Local Ollama is active. Localhost Ollama requires no API key."
-                      value={openaiBaseUrl}
-                      onChange={setOpenaiBaseUrl}
+                    {isCloud ? (
+                      <Selector
+                        label="OpenAI-compatible HTTPS Endpoint"
+                        description="Restricted to operator-allowlisted HTTPS endpoints in cloud mode."
+                        options={allowedOpenaiUrls.map((url) => ({
+                          value: url,
+                          label: url,
+                        }))}
+                        value={effectiveOpenaiBaseUrl}
+                        onChange={setOpenaiBaseUrl}
+                        width="100%"
+                      />
+                    ) : (
+                      <TextInput
+                        label="OpenAI-compatible Base URL"
+                        type="url"
+                        description="Used when OpenAI / Local Ollama is active. Localhost Ollama requires no API key."
+                        value={openaiBaseUrl}
+                        onChange={setOpenaiBaseUrl}
+                        width="100%"
+                      />
+                    )}
+
+                    <Selector
+                      label="Fallback provider"
+                      description="Automatic failover target before the first streamed token if the primary provider throttles or fails."
+                      options={fallbackOptions}
+                      value={fallbackProvider}
+                      onChange={handleFallbackProviderChange}
                       width="100%"
                     />
+
+                    {fallbackProvider !== "none" ? (
+                      <TextInput
+                        label="Fallback model ID"
+                        description="Model ID invoked on the fallback provider."
+                        value={fallbackModel}
+                        onChange={setFallbackModel}
+                        width="100%"
+                      />
+                    ) : null}
 
                     <HStack gap={3} vAlign="center">
                       <Button
@@ -356,96 +540,90 @@ export function SettingsPage() {
                   <VStack gap={1}>
                     <Heading level={2}>Provider Credentials</Heading>
                     <Text type="supporting" color="secondary">
-                      Stored keys override environment variables from .env.
-                      Raw secrets are never sent back to the browser.
+                      {isCloud
+                        ? "Cloud credentials are provisioned via AWS IAM roles and SSM Parameter Store. Raw secrets never enter the database or browser."
+                        : "Stored keys override environment variables from .env. Raw secrets are never sent back to the browser."}
                     </Text>
                   </VStack>
 
-                  <FormLayout direction="vertical">
-                    <VStack gap={2}>
-                      <TextInput
-                        label="Gemini API Key"
-                        type="password"
-                        placeholder="Enter new Gemini API key to save"
-                        value={geminiKeyInput}
-                        onChange={setGeminiKeyInput}
-                        status={keyStatusBanner(settings?.keys.gemini, "Gemini")}
-                        statusVariant="detached"
-                        width="100%"
+                  {isCloud ? (
+                    <VStack gap={4}>
+                      <Banner
+                        status="info"
+                        collapsible={false}
+                        title="Info: Managed in AWS IAM & SSM Parameter Store"
+                        description="Browser and database API key writes are disabled in cloud mode. Configure external provider keys as SSM Standard SecureString parameters."
                       />
-                      {settings?.keys.gemini.source === "db" ? (
-                        <HStack>
-                          <Button
-                            label="Clear stored Gemini key"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() =>
-                              void handleClearKey("gemini", "Gemini")
-                            }
-                          />
-                        </HStack>
-                      ) : null}
+                      <List
+                        density="balanced"
+                        hasDividers
+                        header="Configured cloud providers"
+                      >
+                        {cloudCredentialRows.map((row) => {
+                          const configured = row.status?.configured === true;
+                          const statusText = configured
+                            ? row.status?.source === "iam"
+                              ? "IAM Role ready"
+                              : "SSM SecureString"
+                            : "Not configured";
+                          return (
+                            <ListItem
+                              key={row.id}
+                              itemKey={row.id}
+                              label={row.label}
+                              description={row.description}
+                              startContent={
+                                <StatusDot
+                                  variant={configured ? "success" : "neutral"}
+                                  label={`${row.label}: ${statusText}`}
+                                />
+                              }
+                              endContent={
+                                <Text type="supporting" color="secondary">
+                                  {statusText}
+                                </Text>
+                              }
+                            />
+                          );
+                        })}
+                      </List>
                     </VStack>
-
-                    <VStack gap={2}>
-                      <TextInput
-                        label="Anthropic API Key"
-                        type="password"
-                        placeholder="Enter new Anthropic API key to save"
-                        value={anthropicKeyInput}
-                        onChange={setAnthropicKeyInput}
-                        status={keyStatusBanner(
-                          settings?.keys.anthropic,
-                          "Anthropic"
-                        )}
-                        statusVariant="detached"
-                        width="100%"
-                      />
-                      {settings?.keys.anthropic.source === "db" ? (
-                        <HStack>
-                          <Button
-                            label="Clear stored Anthropic key"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() =>
-                              void handleClearKey("anthropic", "Anthropic")
-                            }
+                  ) : (
+                    <FormLayout direction="vertical">
+                      {localKeyFields.map((entry) => (
+                        <VStack key={entry.field} gap={2}>
+                          <TextInput
+                            label={entry.label}
+                            type="password"
+                            placeholder={entry.placeholder}
+                            value={entry.value}
+                            onChange={entry.onChange}
+                            status={keyStatusBanner(
+                              entry.status,
+                              entry.clearLabel
+                            )}
+                            statusVariant="detached"
+                            width="100%"
                           />
-                        </HStack>
-                      ) : null}
-                    </VStack>
-
-                    <VStack gap={2}>
-                      <TextInput
-                        label="OpenAI-Compatible API Key"
-                        type="password"
-                        placeholder="Enter API key (optional for localhost Ollama)"
-                        value={openaiKeyInput}
-                        onChange={setOpenaiKeyInput}
-                        status={keyStatusBanner(
-                          settings?.keys.openaiCompatible,
-                          "OpenAI-compatible"
-                        )}
-                        statusVariant="detached"
-                        width="100%"
-                      />
-                      {settings?.keys.openaiCompatible.source === "db" ? (
-                        <HStack>
-                          <Button
-                            label="Clear stored OpenAI key"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() =>
-                              void handleClearKey(
-                                "openaiCompatible",
-                                "OpenAI-compatible"
-                              )
-                            }
-                          />
-                        </HStack>
-                      ) : null}
-                    </VStack>
-                  </FormLayout>
+                          {entry.status?.source === "db" ? (
+                            <HStack>
+                              <Button
+                                label={`Clear stored ${entry.clearLabel} key`}
+                                variant="ghost"
+                                size="sm"
+                                onClick={() =>
+                                  void handleClearKey(
+                                    entry.field,
+                                    entry.clearLabel
+                                  )
+                                }
+                              />
+                            </HStack>
+                          ) : null}
+                        </VStack>
+                      ))}
+                    </FormLayout>
+                  )}
                 </Grid>
               </VStack>
             ) : null}

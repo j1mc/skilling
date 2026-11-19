@@ -4,59 +4,483 @@ import type {
   TestLLMInput,
   TestLLMResult,
   TopicSummary,
+  TutorPhase,
   UpdateSettingsInput,
   WorkspaceOverview,
 } from "../../shared/contracts.js";
+import {
+  type CognitoAuthDeps,
+  type CognitoAuthEnvLike,
+  getValidAccessToken,
+  isCognitoAuthEnabled,
+  notifyAuthExpired,
+} from "../auth/cognitoAuth.js";
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...init?.headers,
-    },
-  });
+export const EMPTY_SHA256 =
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-  const payload = (await response.json().catch(() => ({}))) as {
-    error?: { message?: string };
+const DEFAULT_SSE_TURN_TIMEOUT_MS = 120_000;
+const BODY_HASH_METHODS = new Set(["POST", "PUT", "PATCH"]);
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(status: number, code: string | undefined, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface StartSessionResponse {
+  session: {
+    id: string;
+    topicId: string;
+    status: string;
+    focusSubskillId: string | null;
+    startedAt: string;
+    updatedAt: string;
   };
+}
 
-  if (!response.ok) {
-    throw new Error(payload.error?.message || `Request failed (${response.status})`);
+export interface SendSocraticMessageInput {
+  content: string;
+  subskillId?: string | null;
+}
+
+export type ClientSocraticStreamEvent =
+  | { type: "text_delta"; delta: string }
+  | {
+      type: "state_patch";
+      tutorPhase?: TutorPhase;
+      currentSubskillId?: string;
+      difficultyBias?: number;
+      subskills?: Array<{ id?: string; title: string; level: number }>;
+      subskillCheck?: {
+        subskillId: string;
+        passed: boolean;
+        checkType: "unprompted_recall" | "guided" | "adversarial" | "interleaved";
+        newLevel: number;
+      };
+      misconceptions?: Array<{
+        subskillId?: string;
+        subskillTitle?: string;
+        description: string;
+        resolved?: boolean;
+      }>;
+    }
+  | { type: "done"; fullText: string; messageId?: string };
+
+export interface StreamSocraticOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface ApiClientOptions extends CognitoAuthDeps {
+  baseUrl?: string;
+  originVerifySecret?: string;
+  env?: CognitoAuthEnvLike & { VITE_ORIGIN_VERIFY_SECRET?: string };
+}
+
+/**
+ * Computes lowercase hex SHA-256 of the request body via Web Crypto so
+ * CloudFront Function URL OAC SigV4 accepts streamed POST/PUT/PATCH payloads.
+ */
+export async function sha256Hex(payload: string): Promise<string> {
+  if (!payload) {
+    return EMPTY_SHA256;
+  }
+  const bytes = new TextEncoder().encode(payload);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0")
+  ).join("");
+}
+
+function readOriginVerifySecret(
+  options: ApiClientOptions
+): string | undefined {
+  if (options.originVerifySecret?.trim()) {
+    return options.originVerifySecret.trim();
+  }
+  const fromOverride = options.env?.VITE_ORIGIN_VERIFY_SECRET?.trim();
+  if (fromOverride) {
+    return fromOverride;
+  }
+  if (typeof import.meta !== "undefined" && import.meta.env) {
+    return import.meta.env.VITE_ORIGIN_VERIFY_SECRET?.trim() || undefined;
+  }
+  return undefined;
+}
+
+function resolveApiUrl(baseUrl: string | undefined, path: string): string {
+  if (!baseUrl) {
+    return path;
+  }
+  return `${baseUrl.replace(/\/+$/, "")}${path}`;
+}
+
+function normalizeHeaders(input?: HeadersInit): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!input) return out;
+  if (input instanceof Headers) {
+    input.forEach((value, key) => {
+      out[key] = value;
+    });
+    return out;
+  }
+  if (Array.isArray(input)) {
+    for (const [key, value] of input) {
+      out[key] = value;
+    }
+    return out;
+  }
+  for (const [key, value] of Object.entries(input)) {
+    if (typeof value === "string") {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+async function parseErrorResponse(response: Response): Promise<ApiError> {
+  const payload = (await response.json().catch(() => ({}))) as {
+    error?: { code?: string; message?: string };
+  };
+  return new ApiError(
+    response.status,
+    payload.error?.code,
+    payload.error?.message || `Request failed (${response.status})`
+  );
+}
+
+interface ParsedSseBlock {
+  event: string;
+  data: string;
+}
+
+function parseSseBlock(rawBlock: string): ParsedSseBlock | null {
+  const lines = rawBlock.split(/\r?\n/);
+  let eventName = "message";
+  const dataLines: string[] = [];
+
+  for (const line of lines) {
+    if (!line || line.startsWith(":")) {
+      continue;
+    }
+    if (line.startsWith("event:")) {
+      const value = line.slice(6);
+      eventName = (value.startsWith(" ") ? value.slice(1) : value).trim();
+      continue;
+    }
+    if (line.startsWith("data:")) {
+      const rawData = line.slice(5);
+      dataLines.push(rawData.startsWith(" ") ? rawData.slice(1) : rawData);
+    }
   }
 
-  return payload as T;
+  if (dataLines.length === 0) {
+    return null;
+  }
+  return {
+    event: eventName,
+    data: dataLines.join("\n"),
+  };
 }
 
-export function getOverview(): Promise<WorkspaceOverview> {
-  return requestJson<WorkspaceOverview>("/api/overview");
+function mapParsedSseEvent(block: ParsedSseBlock): ClientSocraticStreamEvent | null {
+  const parsed = JSON.parse(block.data) as Record<string, unknown>;
+  if (block.event === "text_delta") {
+    return {
+      type: "text_delta",
+      delta: typeof parsed.delta === "string" ? parsed.delta : "",
+    };
+  }
+  if (block.event === "state_patch") {
+    return {
+      ...(parsed as Omit<
+        Extract<ClientSocraticStreamEvent, { type: "state_patch" }>,
+        "type"
+      >),
+      type: "state_patch",
+    };
+  }
+  if (block.event === "done") {
+    return {
+      type: "done",
+      fullText: typeof parsed.fullText === "string" ? parsed.fullText : "",
+      messageId:
+        typeof parsed.messageId === "string" ? parsed.messageId : undefined,
+    };
+  }
+  if (block.event === "error") {
+    throw new ApiError(
+      500,
+      typeof parsed.code === "string" ? parsed.code : "LLM_STREAM_ERROR",
+      typeof parsed.message === "string"
+        ? parsed.message
+        : "Streaming turn failed"
+    );
+  }
+  return null;
 }
 
-export function listTopics(): Promise<{ topics: TopicSummary[] }> {
-  return requestJson<{ topics: TopicSummary[] }>("/api/topics");
+export function createApiClient(options: ApiClientOptions = {}) {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const originVerifySecret = readOriginVerifySecret(options);
+
+  async function buildSignedRequest(
+    init: RequestInit | undefined,
+    forceRefresh: boolean
+  ): Promise<{ method: string; headers: Record<string, string>; body?: BodyInit | null }> {
+    const method = (init?.method ?? "GET").toUpperCase();
+    const headers = normalizeHeaders(init?.headers);
+
+    if (originVerifySecret) {
+      headers["x-origin-verify"] = originVerifySecret;
+    }
+
+    if (isCognitoAuthEnabled(options.env)) {
+      const token = await getValidAccessToken({
+        ...options,
+        fetchImpl,
+        forceRefresh,
+      });
+      if (!token) {
+        notifyAuthExpired(options.storage);
+        throw new ApiError(401, "UNAUTHORIZED", "Authentication required");
+      }
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    let body = init?.body;
+    if (BODY_HASH_METHODS.has(method)) {
+      const serialized =
+        body === undefined || body === null
+          ? "{}"
+          : typeof body === "string"
+            ? body
+            : String(body);
+      body = serialized;
+      if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
+        headers["Content-Type"] = "application/json";
+      }
+      headers["x-amz-content-sha256"] = await sha256Hex(serialized);
+    }
+
+    return { method, headers, body };
+  }
+
+  async function executeWithAuthRetry(
+    path: string,
+    init?: RequestInit
+  ): Promise<Response> {
+    const url = resolveApiUrl(options.baseUrl, path);
+    const cognitoEnabled = isCognitoAuthEnabled(options.env);
+
+    const firstPrepared = await buildSignedRequest(init, false);
+    const firstResponse = await fetchImpl(url, {
+      ...init,
+      method: firstPrepared.method,
+      headers: firstPrepared.headers,
+      body: firstPrepared.body,
+    });
+
+    if (firstResponse.status === 401 && cognitoEnabled) {
+      const refreshed = await getValidAccessToken({
+        ...options,
+        fetchImpl,
+        forceRefresh: true,
+      });
+      if (!refreshed) {
+        notifyAuthExpired(options.storage);
+        return firstResponse;
+      }
+      const retryPrepared = await buildSignedRequest(init, false);
+      const retryResponse = await fetchImpl(url, {
+        ...init,
+        method: retryPrepared.method,
+        headers: retryPrepared.headers,
+        body: retryPrepared.body,
+      });
+      if (retryResponse.status === 401) {
+        notifyAuthExpired(options.storage);
+      }
+      return retryResponse;
+    }
+
+    return firstResponse;
+  }
+
+  async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+    const response = await executeWithAuthRetry(path, init);
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+    return (await response.json()) as T;
+  }
+
+  async function* streamSocraticTurn(
+    sessionId: string,
+    input: SendSocraticMessageInput,
+    streamOptions: StreamSocraticOptions = {}
+  ): AsyncIterable<ClientSocraticStreamEvent> {
+    const controller = new AbortController();
+    const timeoutMs = streamOptions.timeoutMs ?? DEFAULT_SSE_TURN_TIMEOUT_MS;
+    const timeoutId = setTimeout(() => {
+      controller.abort(new ApiError(504, "SSE_TIMEOUT", "Streaming turn timed out"));
+    }, timeoutMs);
+
+    const forwardAbort = () => {
+      controller.abort(streamOptions.signal?.reason);
+    };
+    if (streamOptions.signal) {
+      if (streamOptions.signal.aborted) {
+        clearTimeout(timeoutId);
+        controller.abort(streamOptions.signal.reason);
+      } else {
+        streamOptions.signal.addEventListener("abort", forwardAbort, {
+          once: true,
+        });
+      }
+    }
+
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    try {
+      const response = await executeWithAuthRetry(
+        `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
+        {
+          method: "POST",
+          headers: {
+            Accept: "text/event-stream",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(input),
+          signal: controller.signal,
+        }
+      );
+
+      if (!response.ok) {
+        throw await parseErrorResponse(response);
+      }
+      if (!response.body) {
+        throw new ApiError(502, "EMPTY_STREAM", "Streaming response body was empty");
+      }
+
+      reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          buffer += decoder.decode();
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+
+        const boundaryRegex = /\r?\n\r?\n/;
+        let match = boundaryRegex.exec(buffer);
+        while (match) {
+          const rawBlock = buffer.slice(0, match.index);
+          buffer = buffer.slice(match.index + match[0].length);
+          const block = parseSseBlock(rawBlock);
+          if (block) {
+            const event = mapParsedSseEvent(block);
+            if (event) {
+              yield event;
+            }
+          }
+          match = boundaryRegex.exec(buffer);
+        }
+      }
+
+      const trailing = buffer.trim();
+      if (trailing) {
+        const block = parseSseBlock(trailing);
+        if (block) {
+          const event = mapParsedSseEvent(block);
+          if (event) {
+            yield event;
+          }
+        }
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      if (streamOptions.signal) {
+        streamOptions.signal.removeEventListener("abort", forwardAbort);
+      }
+      if (reader) {
+        await reader.cancel().catch(() => {});
+      }
+    }
+  }
+
+  return {
+    getOverview(): Promise<WorkspaceOverview> {
+      return requestJson<WorkspaceOverview>("/api/overview");
+    },
+    listTopics(): Promise<{ topics: TopicSummary[] }> {
+      return requestJson<{ topics: TopicSummary[] }>("/api/topics");
+    },
+    createTopic(input: CreateTopicInput): Promise<{ topic: TopicSummary }> {
+      return requestJson<{ topic: TopicSummary }>("/api/topics", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
+    deleteTopic(topicId: string): Promise<{ deleted: boolean }> {
+      return requestJson<{ deleted: boolean }>(
+        `/api/topics/${encodeURIComponent(topicId)}`,
+        {
+          method: "DELETE",
+        }
+      );
+    },
+    startTopicSession(
+      topicId: string,
+      focusSubskillId?: string | null
+    ): Promise<StartSessionResponse> {
+      return requestJson<StartSessionResponse>(
+        `/api/topics/${encodeURIComponent(topicId)}/sessions`,
+        {
+          method: "POST",
+          body:
+            focusSubskillId !== undefined
+              ? JSON.stringify({ focusSubskillId })
+              : undefined,
+        }
+      );
+    },
+    streamSocraticTurn,
+    getSettings(): Promise<PublicSettings> {
+      return requestJson<PublicSettings>("/api/settings");
+    },
+    updateSettings(input: UpdateSettingsInput): Promise<PublicSettings> {
+      return requestJson<PublicSettings>("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify(input),
+      });
+    },
+    testLLMConnection(input: TestLLMInput): Promise<TestLLMResult> {
+      return requestJson<TestLLMResult>("/api/settings/test-llm", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
+  };
 }
 
-export function createTopic(input: CreateTopicInput): Promise<{ topic: TopicSummary }> {
-  return requestJson<{ topic: TopicSummary }>("/api/topics", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
+const defaultClient = createApiClient();
 
-export function getSettings(): Promise<PublicSettings> {
-  return requestJson<PublicSettings>("/api/settings");
-}
-
-export function updateSettings(input: UpdateSettingsInput): Promise<PublicSettings> {
-  return requestJson<PublicSettings>("/api/settings", {
-    method: "PUT",
-    body: JSON.stringify(input),
-  });
-}
-
-export function testLLMConnection(input: TestLLMInput): Promise<TestLLMResult> {
-  return requestJson<TestLLMResult>("/api/settings/test-llm", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
+export const getOverview = defaultClient.getOverview;
+export const listTopics = defaultClient.listTopics;
+export const createTopic = defaultClient.createTopic;
+export const deleteTopic = defaultClient.deleteTopic;
+export const startTopicSession = defaultClient.startTopicSession;
+export const streamSocraticTurn = defaultClient.streamSocraticTurn;
+export const getSettings = defaultClient.getSettings;
+export const updateSettings = defaultClient.updateSettings;
+export const testLLMConnection = defaultClient.testLLMConnection;

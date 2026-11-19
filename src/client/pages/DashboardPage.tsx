@@ -39,7 +39,7 @@ const PHASE_LABELS: Record<string, string> = {
 };
 
 export function DashboardPage() {
-  const { overview, isLoading, error, refreshAll } = useWorkspace();
+  const { overview, settings, isLoading, error, refreshAll } = useWorkspace();
   const toast = useToast();
   const [newTopicTitle, setNewTopicTitle] = useState("");
   const [isCreating, setIsCreating] = useState(false);
@@ -124,7 +124,11 @@ export function DashboardPage() {
                 status="warning"
                 collapsible={false}
                 title="Warning: AI provider setup needed"
-                description={`Active provider "${overview.activeProvider}" (${overview.activeModel}) has no API key configured yet. Configure Gemini, Anthropic, or a local Ollama endpoint in Settings.`}
+                description={`Active provider "${overview.activeProvider}" (${overview.activeModel}) is not configured yet. ${
+                  settings?.cloudMode
+                    ? "Select Amazon Bedrock (IAM Role) or configure an SSM-backed provider in Settings."
+                    : "Configure Gemini, Anthropic, or a local Ollama endpoint in Settings."
+                }`}
                 endContent={
                   <Button
                     label="Configure AI"

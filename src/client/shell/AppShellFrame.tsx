@@ -18,6 +18,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { createStaticSource, type SearchableItem } from "@astryxdesign/core/Typeahead";
 import {
   AcademicCapIcon,
+  ArrowRightStartOnRectangleIcon,
   BookOpenIcon,
   Cog6ToothIcon,
   HomeIcon,
@@ -31,13 +32,32 @@ import {
   HomeIcon as HomeSolidIcon,
   RectangleStackIcon as RectangleStackSolidIcon,
 } from "@heroicons/react/24/solid";
+import {
+  isCognitoAuthEnabled,
+  signOutCognito,
+} from "../auth/cognitoAuth.js";
 import { useWorkspace } from "../state/WorkspaceContext.js";
+
+const SIGN_OUT_PALETTE_ID = "__sign_out__";
 
 export function AppShellFrame({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { overview } = useWorkspace();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+
+  const cognitoEnabled = isCognitoAuthEnabled();
+
+  async function handleSignOut() {
+    if (isSigningOut) return;
+    setIsSigningOut(true);
+    try {
+      await signOutCognito();
+    } finally {
+      setIsSigningOut(false);
+    }
+  }
 
   useHotkeys([
     {
@@ -76,7 +96,7 @@ export function AppShellFrame({ children }: { children: ReactNode }) {
       {
         id: "/settings",
         label: "Settings — AI Provider & Retention",
-        auxiliaryData: { group: "Navigation", aliases: ["api", "gemini", "claude", "ollama", "theme"] },
+        auxiliaryData: { group: "Navigation", aliases: ["api", "bedrock", "gemini", "claude", "ollama", "theme"] },
       },
       ...recentTopics.map((topic) => ({
         id: `/learn/${topic.id}`,
@@ -85,13 +105,21 @@ export function AppShellFrame({ children }: { children: ReactNode }) {
       })),
     ];
 
+    if (cognitoEnabled) {
+      items.push({
+        id: SIGN_OUT_PALETTE_ID,
+        label: "Sign out of Skilling",
+        auxiliaryData: { group: "System", aliases: ["logout", "sign out", "lock"] },
+      });
+    }
+
     return createStaticSource(items, {
       keywords: (item) => {
         const aux = item.auxiliaryData as { aliases?: string[] } | undefined;
         return Array.isArray(aux?.aliases) ? aux.aliases : [];
       },
     });
-  }, [recentTopics]);
+  }, [cognitoEnabled, recentTopics]);
 
   const pathname = location.pathname;
 
@@ -138,6 +166,14 @@ export function AppShellFrame({ children }: { children: ReactNode }) {
                     />
                   }
                 />
+                {cognitoEnabled ? (
+                  <SideNavItem
+                    label={isSigningOut ? "Signing out..." : "Sign out"}
+                    icon={ArrowRightStartOnRectangleIcon}
+                    isDisabled={isSigningOut}
+                    onClick={() => void handleSignOut()}
+                  />
+                ) : null}
               </SideNavSection>
             }
           >
@@ -216,6 +252,10 @@ export function AppShellFrame({ children }: { children: ReactNode }) {
         label="Jump to destination"
         onValueChange={(target) => {
           setPaletteOpen(false);
+          if (target === SIGN_OUT_PALETTE_ID) {
+            void handleSignOut();
+            return;
+          }
           if (target) {
             navigate(target);
           }
