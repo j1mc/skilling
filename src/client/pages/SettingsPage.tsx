@@ -23,6 +23,7 @@ import {
 } from "@astryxdesign/core/SegmentedControl";
 import { Selector } from "@astryxdesign/core/Selector";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
+import { Switch } from "@astryxdesign/core/Switch";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
@@ -118,6 +119,7 @@ export function SettingsPage() {
   const [openaiBaseUrl, setOpenaiBaseUrl] = useState(DEFAULT_OPENAI_BASE_URL);
   const [retentionPreset, setRetentionPreset] =
     useState<RetentionPreset>("standard");
+  const [autoCommitCards, setAutoCommitCards] = useState(false);
   const [themeSlug, setThemeSlug] = useState("neutral");
   const [colorMode, setColorMode] = useState<ColorMode>("system");
 
@@ -137,6 +139,7 @@ export function SettingsPage() {
     setFallbackModel(settings.fallbackModel ?? "");
     setOpenaiBaseUrl(settings.openaiBaseUrl);
     setRetentionPreset(settings.retentionPreset);
+    setAutoCommitCards(settings.autoCommitCards ?? false);
     setThemeSlug(settings.themeSlug);
     setColorMode(settings.colorMode);
   }, [settings]);
@@ -217,6 +220,7 @@ export function SettingsPage() {
               DEFAULT_MODELS_BY_PROVIDER[fallbackProvider],
         openaiBaseUrl: effectiveOpenaiBaseUrl,
         retentionPreset,
+        autoCommitCards,
         themeSlug,
         colorMode,
         apiKeys:
@@ -674,6 +678,15 @@ export function SettingsPage() {
                         fast workflow verification.
                       </Text>
                     ) : null}
+
+                    <Divider />
+
+                    <Switch
+                      label="Auto-approve session flashcards"
+                      description="Commit AI-extracted flashcards directly to your Due queue on session close instead of pausing on the curation drawer."
+                      value={autoCommitCards}
+                      onChange={setAutoCommitCards}
+                    />
                   </VStack>
                 </Section>
               </Grid>

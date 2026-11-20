@@ -1,11 +1,33 @@
 import type {
+  CloseSessionInput,
+  CloseSessionResult,
+  CohortSummary,
+  CommitSessionCardsInput,
+  CreateCustomKbSectionInput,
+  CreateManualCardInput,
   CreateTopicInput,
+  FlashcardDto,
+  KbArticleDetail,
+  KbArticleSummary,
+  KbRevisionDto,
+  KbSearchHitDto,
+  LearnIntakeInput,
+  LearnIntakeResult,
   PublicSettings,
+  RetentionPreset,
+  ReviewCardInput,
+  ReviewCardResult,
+  SessionDto,
   TestLLMInput,
   TestLLMResult,
+  TopicDetail,
   TopicSummary,
   TutorPhase,
+  UpdateCardInput,
+  UpdateKbOverviewInput,
+  UpdateKbSectionInput,
   UpdateSettingsInput,
+  UpdateTopicInput,
   WorkspaceOverview,
 } from "../../shared/contracts.js";
 import {
@@ -35,14 +57,7 @@ export class ApiError extends Error {
 }
 
 export interface StartSessionResponse {
-  session: {
-    id: string;
-    topicId: string;
-    status: string;
-    focusSubskillId: string | null;
-    startedAt: string;
-    updatedAt: string;
-  };
+  session: SessionDto;
 }
 
 export interface SendSocraticMessageInput {
@@ -71,7 +86,12 @@ export type ClientSocraticStreamEvent =
         resolved?: boolean;
       }>;
     }
-  | { type: "done"; fullText: string; messageId?: string };
+  | {
+      type: "done";
+      fullText: string;
+      messageId?: string;
+      topicDetail?: TopicDetail | null;
+    };
 
 export interface StreamSocraticOptions {
   signal?: AbortSignal;
@@ -190,7 +210,9 @@ function parseSseBlock(rawBlock: string): ParsedSseBlock | null {
   };
 }
 
-function mapParsedSseEvent(block: ParsedSseBlock): ClientSocraticStreamEvent | null {
+function mapParsedSseEvent(
+  block: ParsedSseBlock
+): ClientSocraticStreamEvent | null {
   const parsed = JSON.parse(block.data) as Record<string, unknown>;
   if (block.event === "text_delta") {
     return {
@@ -213,6 +235,10 @@ function mapParsedSseEvent(block: ParsedSseBlock): ClientSocraticStreamEvent | n
       fullText: typeof parsed.fullText === "string" ? parsed.fullText : "",
       messageId:
         typeof parsed.messageId === "string" ? parsed.messageId : undefined,
+      topicDetail:
+        parsed.topicDetail && typeof parsed.topicDetail === "object"
+          ? (parsed.topicDetail as TopicDetail)
+          : undefined,
     };
   }
   if (block.event === "error") {
@@ -227,6 +253,15 @@ function mapParsedSseEvent(block: ParsedSseBlock): ClientSocraticStreamEvent | n
   return null;
 }
 
+function extractFilenameFromDisposition(
+  header: string | null,
+  fallback: string
+): string {
+  if (!header) return fallback;
+  const match = /filename="([^"]+)"/i.exec(header);
+  return match?.[1] || fallback;
+}
+
 export function createApiClient(options: ApiClientOptions = {}) {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const originVerifySecret = readOriginVerifySecret(options);
@@ -234,7 +269,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
   async function buildSignedRequest(
     init: RequestInit | undefined,
     forceRefresh: boolean
-  ): Promise<{ method: string; headers: Record<string, string>; body?: BodyInit | null }> {
+  ): Promise<{
+    method: string;
+    headers: Record<string, string>;
+    body?: BodyInit | null;
+  }> {
     const method = (init?.method ?? "GET").toUpperCase();
     const headers = normalizeHeaders(init?.headers);
 
@@ -331,7 +370,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
     const controller = new AbortController();
     const timeoutMs = streamOptions.timeoutMs ?? DEFAULT_SSE_TURN_TIMEOUT_MS;
     const timeoutId = setTimeout(() => {
-      controller.abort(new ApiError(504, "SSE_TIMEOUT", "Streaming turn timed out"));
+      controller.abort(
+        new ApiError(504, "SSE_TIMEOUT", "Streaming turn timed out")
+      );
     }, timeoutMs);
 
     const forwardAbort = () => {
@@ -367,7 +408,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
         throw await parseErrorResponse(response);
       }
       if (!response.body) {
-        throw new ApiError(502, "EMPTY_STREAM", "Streaming response body was empty");
+        throw new ApiError(
+          502,
+          "EMPTY_STREAM",
+          "Streaming response body was empty"
+        );
       }
 
       reader = response.body.getReader();
@@ -423,14 +468,37 @@ export function createApiClient(options: ApiClientOptions = {}) {
     getOverview(): Promise<WorkspaceOverview> {
       return requestJson<WorkspaceOverview>("/api/overview");
     },
+    submitLearnIntake(input: LearnIntakeInput): Promise<LearnIntakeResult> {
+      return requestJson<LearnIntakeResult>("/api/learn/intake", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
     listTopics(): Promise<{ topics: TopicSummary[] }> {
       return requestJson<{ topics: TopicSummary[] }>("/api/topics");
+    },
+    getTopicDetail(topicId: string): Promise<TopicDetail> {
+      return requestJson<TopicDetail>(
+        `/api/topics/${encodeURIComponent(topicId)}`
+      );
     },
     createTopic(input: CreateTopicInput): Promise<{ topic: TopicSummary }> {
       return requestJson<{ topic: TopicSummary }>("/api/topics", {
         method: "POST",
         body: JSON.stringify(input),
       });
+    },
+    updateTopic(
+      topicId: string,
+      input: UpdateTopicInput
+    ): Promise<TopicDetail> {
+      return requestJson<TopicDetail>(
+        `/api/topics/${encodeURIComponent(topicId)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(input),
+        }
+      );
     },
     deleteTopic(topicId: string): Promise<{ deleted: boolean }> {
       return requestJson<{ deleted: boolean }>(
@@ -456,6 +524,207 @@ export function createApiClient(options: ApiClientOptions = {}) {
       );
     },
     streamSocraticTurn,
+    closeSession(
+      sessionId: string,
+      input?: CloseSessionInput
+    ): Promise<CloseSessionResult> {
+      return requestJson<CloseSessionResult>(
+        `/api/sessions/${encodeURIComponent(sessionId)}/close`,
+        {
+          method: "POST",
+          body: JSON.stringify(input ?? {}),
+        }
+      );
+    },
+    commitSessionCards(
+      sessionId: string,
+      input: CommitSessionCardsInput
+    ): Promise<{ session: SessionDto; committedCards: FlashcardDto[] }> {
+      return requestJson<{
+        session: SessionDto;
+        committedCards: FlashcardDto[];
+      }>(`/api/sessions/${encodeURIComponent(sessionId)}/cards/commit`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
+    listCards(params?: {
+      topicId?: string;
+      subskillId?: string;
+      status?: string;
+      state?: string;
+      q?: string;
+    }): Promise<{ cards: FlashcardDto[] }> {
+      const qs = new URLSearchParams();
+      if (params?.topicId) qs.set("topicId", params.topicId);
+      if (params?.subskillId) qs.set("subskillId", params.subskillId);
+      if (params?.status) qs.set("status", params.status);
+      if (params?.state) qs.set("state", params.state);
+      if (params?.q) qs.set("q", params.q);
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      return requestJson<{ cards: FlashcardDto[] }>(`/api/cards${suffix}`);
+    },
+    createCard(input: CreateManualCardInput): Promise<{ card: FlashcardDto }> {
+      return requestJson<{ card: FlashcardDto }>("/api/cards", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
+    updateCard(
+      cardId: string,
+      input: UpdateCardInput
+    ): Promise<{ card: FlashcardDto }> {
+      return requestJson<{ card: FlashcardDto }>(
+        `/api/cards/${encodeURIComponent(cardId)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(input),
+        }
+      );
+    },
+    deleteCard(cardId: string): Promise<{ deleted: boolean }> {
+      return requestJson<{ deleted: boolean }>(
+        `/api/cards/${encodeURIComponent(cardId)}`,
+        {
+          method: "DELETE",
+        }
+      );
+    },
+    listDueCards(params?: {
+      topicId?: string;
+      subskillId?: string;
+    }): Promise<{ cards: FlashcardDto[]; retentionPreset: RetentionPreset }> {
+      const qs = new URLSearchParams();
+      if (params?.topicId) qs.set("topicId", params.topicId);
+      if (params?.subskillId) qs.set("subskillId", params.subskillId);
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      return requestJson<{
+        cards: FlashcardDto[];
+        retentionPreset: RetentionPreset;
+      }>(`/api/cards/due${suffix}`);
+    },
+    reviewCard(
+      cardId: string,
+      input: ReviewCardInput
+    ): Promise<ReviewCardResult> {
+      return requestJson<ReviewCardResult>(
+        `/api/cards/${encodeURIComponent(cardId)}/review`,
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        }
+      );
+    },
+    listCohorts(
+      topicId?: string
+    ): Promise<{ cohorts: CohortSummary[]; retentionPreset: RetentionPreset }> {
+      const suffix = topicId ? `?topicId=${encodeURIComponent(topicId)}` : "";
+      return requestJson<{
+        cohorts: CohortSummary[];
+        retentionPreset: RetentionPreset;
+      }>(`/api/cohorts${suffix}`);
+    },
+    synthesizeCohort(subskillId: string): Promise<{
+      article: { id: string; slug: string; title: string };
+      section: { id: string; title: string };
+    }> {
+      return requestJson(
+        `/api/cohorts/${encodeURIComponent(subskillId)}/synthesize`,
+        {
+          method: "POST",
+          body: "{}",
+        }
+      );
+    },
+    getKbCatalog(q?: string): Promise<{
+      articles: KbArticleSummary[];
+      cohorts: CohortSummary[];
+      hits: KbSearchHitDto[];
+      query: string;
+    }> {
+      const suffix = q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
+      return requestJson(`/api/kb${suffix}`);
+    },
+    getKbArticle(slug: string): Promise<KbArticleDetail> {
+      return requestJson<KbArticleDetail>(
+        `/api/kb/${encodeURIComponent(slug)}`
+      );
+    },
+    updateKbOverview(
+      slug: string,
+      input: UpdateKbOverviewInput
+    ): Promise<{ article: { id: string; slug: string; overviewMarkdown: string } }> {
+      return requestJson(`/api/kb/${encodeURIComponent(slug)}/overview`, {
+        method: "PUT",
+        body: JSON.stringify(input),
+      });
+    },
+    createCustomKbSection(
+      slug: string,
+      input: CreateCustomKbSectionInput
+    ): Promise<{ section: { id: string; title: string } }> {
+      return requestJson(`/api/kb/${encodeURIComponent(slug)}/sections`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
+    updateKbSection(
+      sectionId: string,
+      input: UpdateKbSectionInput
+    ): Promise<{ section: { id: string } }> {
+      return requestJson(`/api/kb/sections/${encodeURIComponent(sectionId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      });
+    },
+    deleteKbSection(sectionId: string): Promise<{ deleted: boolean }> {
+      return requestJson<{ deleted: boolean }>(
+        `/api/kb/sections/${encodeURIComponent(sectionId)}`,
+        {
+          method: "DELETE",
+        }
+      );
+    },
+    listKbRevisions(slug: string): Promise<{ revisions: KbRevisionDto[] }> {
+      return requestJson<{ revisions: KbRevisionDto[] }>(
+        `/api/kb/${encodeURIComponent(slug)}/revisions`
+      );
+    },
+    restoreKbRevision(
+      slug: string,
+      revisionId: string
+    ): Promise<{ section: { id: string } }> {
+      return requestJson(
+        `/api/kb/${encodeURIComponent(slug)}/revisions/${encodeURIComponent(revisionId)}/restore`,
+        {
+          method: "POST",
+          body: "{}",
+        }
+      );
+    },
+    async downloadKbExport(slug?: string): Promise<void> {
+      const suffix = slug ? `?slug=${encodeURIComponent(slug)}` : "";
+      const response = await executeWithAuthRetry(`/api/kb/export${suffix}`);
+      if (!response.ok) {
+        throw await parseErrorResponse(response);
+      }
+      const blob = await response.blob();
+      const defaultName = slug
+        ? `${slug}.md`
+        : "skilling-knowledgebase.zip";
+      const filename = extractFilenameFromDisposition(
+        response.headers.get("content-disposition"),
+        defaultName
+      );
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    },
     getSettings(): Promise<PublicSettings> {
       return requestJson<PublicSettings>("/api/settings");
     },
@@ -477,11 +746,33 @@ export function createApiClient(options: ApiClientOptions = {}) {
 const defaultClient = createApiClient();
 
 export const getOverview = defaultClient.getOverview;
+export const submitLearnIntake = defaultClient.submitLearnIntake;
 export const listTopics = defaultClient.listTopics;
+export const getTopicDetail = defaultClient.getTopicDetail;
 export const createTopic = defaultClient.createTopic;
+export const updateTopic = defaultClient.updateTopic;
 export const deleteTopic = defaultClient.deleteTopic;
 export const startTopicSession = defaultClient.startTopicSession;
 export const streamSocraticTurn = defaultClient.streamSocraticTurn;
+export const closeSession = defaultClient.closeSession;
+export const commitSessionCards = defaultClient.commitSessionCards;
+export const listCards = defaultClient.listCards;
+export const createCard = defaultClient.createCard;
+export const updateCard = defaultClient.updateCard;
+export const deleteCard = defaultClient.deleteCard;
+export const listDueCards = defaultClient.listDueCards;
+export const reviewCard = defaultClient.reviewCard;
+export const listCohorts = defaultClient.listCohorts;
+export const synthesizeCohort = defaultClient.synthesizeCohort;
+export const getKbCatalog = defaultClient.getKbCatalog;
+export const getKbArticle = defaultClient.getKbArticle;
+export const updateKbOverview = defaultClient.updateKbOverview;
+export const createCustomKbSection = defaultClient.createCustomKbSection;
+export const updateKbSection = defaultClient.updateKbSection;
+export const deleteKbSection = defaultClient.deleteKbSection;
+export const listKbRevisions = defaultClient.listKbRevisions;
+export const restoreKbRevision = defaultClient.restoreKbRevision;
+export const downloadKbExport = defaultClient.downloadKbExport;
 export const getSettings = defaultClient.getSettings;
 export const updateSettings = defaultClient.updateSettings;
 export const testLLMConnection = defaultClient.testLLMConnection;

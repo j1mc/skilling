@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
@@ -39,6 +40,7 @@ const PHASE_LABELS: Record<string, string> = {
 };
 
 export function DashboardPage() {
+  const navigate = useNavigate();
   const { overview, settings, isLoading, error, refreshAll } = useWorkspace();
   const toast = useToast();
   const [newTopicTitle, setNewTopicTitle] = useState("");
@@ -51,13 +53,14 @@ export function DashboardPage() {
     }
     setIsCreating(true);
     try {
-      await createTopic({ title: trimmed, targetLevel: 4 });
+      const { topic } = await createTopic({ title: trimmed, targetLevel: 4 });
       setNewTopicTitle("");
       await refreshAll();
       toast({
         body: `Created topic "${trimmed}"`,
         uniqueID: "topic-created",
       });
+      navigate(`/learn/${topic.id}?autostart=1`);
     } catch (err) {
       toast({
         type: "error",

@@ -17,11 +17,6 @@ import {
 import { LinkProvider } from "@astryxdesign/core/Link";
 import { Theme, type DefinedTheme } from "@astryxdesign/core/theme";
 import { ToastViewport } from "@astryxdesign/core/Toast";
-import {
-  AcademicCapIcon,
-  BookOpenIcon,
-  RectangleStackIcon,
-} from "@heroicons/react/24/outline";
 import { defaultThemeSlug, themes } from "../../astryx-themes.js";
 import {
   getValidAccessToken,
@@ -36,8 +31,12 @@ import {
   CognitoAuthGateView,
 } from "./pages/AuthCallbackPage.js";
 import { DashboardPage } from "./pages/DashboardPage.js";
-import { PhasePlaceholderPage } from "./pages/PhasePlaceholderPage.js";
+import { KnowledgebasePage } from "./pages/KnowledgebasePage.js";
+import { LearnLandingPage } from "./pages/LearnLandingPage.js";
+import { ReviewDeckPage } from "./pages/ReviewDeckPage.js";
+import { ReviewStudyPage } from "./pages/ReviewStudyPage.js";
 import { SettingsPage } from "./pages/SettingsPage.js";
+import { SocraticStudioPage } from "./pages/SocraticStudioPage.js";
 import { AppShellFrame } from "./shell/AppShellFrame.js";
 import { useWorkspace, WorkspaceProvider } from "./state/WorkspaceContext.js";
 
@@ -66,54 +65,12 @@ function ThemedRoutes() {
         <AppShellFrame>
           <Routes>
             <Route path="/" element={<DashboardPage />} />
-            <Route
-              path="/learn"
-              element={
-                <PhasePlaceholderPage
-                  title="Socratic Studio"
-                  subtitle="Maieutic AI tutoring backed by socratic-tutor and live 0–5 subskill maps."
-                  phaseLabel="Phase 2"
-                  description="Phase 1 foundation, database schema, and multi-provider LLM adapter are ready. Phase 2 adds the streaming Socratic Studio and live Skill Map panel."
-                  icon={AcademicCapIcon}
-                />
-              }
-            />
-            <Route
-              path="/learn/:topicId"
-              element={
-                <PhasePlaceholderPage
-                  title="Socratic Topic Session"
-                  subtitle="Resumable multi-session tutoring workspace."
-                  phaseLabel="Phase 2"
-                  description="Topic persisted cleanly. Interactive diagnostic placement, one-question Socratic turns, and session close extraction run over streaming SSE."
-                  icon={AcademicCapIcon}
-                />
-              }
-            />
-            <Route
-              path="/review"
-              element={
-                <PhasePlaceholderPage
-                  title="Spaced Repetition Deck"
-                  subtitle="Subskill cohorts and FSRS v4.5 spaced-repetition review."
-                  phaseLabel="Phase 3"
-                  description="Phase 3 adds post-session transcript flashcard extraction, the curation drawer, and keyboard-driven FSRS review study mode."
-                  icon={RectangleStackIcon}
-                />
-              }
-            />
-            <Route
-              path="/kb"
-              element={
-                <PhasePlaceholderPage
-                  title="Topic Knowledgebase"
-                  subtitle="Living hierarchical documentation synthesized from graduated subskill cohorts."
-                  phaseLabel="Phase 4"
-                  description="Phase 4 adds subskill cohort graduation, AI synthesis with edit preservation, search indexing, revision history, and Markdown export."
-                  icon={BookOpenIcon}
-                />
-              }
-            />
+            <Route path="/learn" element={<LearnLandingPage />} />
+            <Route path="/learn/:topicId" element={<SocraticStudioPage />} />
+            <Route path="/review" element={<ReviewDeckPage />} />
+            <Route path="/review/study" element={<ReviewStudyPage />} />
+            <Route path="/kb" element={<KnowledgebasePage />} />
+            <Route path="/kb/:slug" element={<KnowledgebasePage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/auth/callback" element={<Navigate to="/" replace />} />
             <Route path="*" element={<DashboardPage />} />
