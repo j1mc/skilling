@@ -55,6 +55,7 @@ export function createDsqlPool(
     connectionTimeoutMillis: 5_000,
     maxLifetimeSeconds: 3_000,
     keepAlive: true,
+    allowExitOnIdle: true,
   });
 
   pool.on("error", (err) => {

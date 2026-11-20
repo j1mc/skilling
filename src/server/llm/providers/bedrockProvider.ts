@@ -82,15 +82,31 @@ export function resetBedrockStateForTests(): void {
 
 export function resolveBedrockModelId(
   config: ResolvedLLMConfig,
-  task?: LLMTaskKind
+  task?: LLMTaskKind,
+  env: NodeJS.ProcessEnv = process.env
 ): string {
-  if (task === "socratic" && config.bedrockProfileArns?.socratic) {
+  const socraticTarget =
+    env.BEDROCK_PROFILE_SOCRATIC_TARGET_MODEL?.trim() ||
+    "us.anthropic.claude-sonnet-4-6";
+  if (
+    task === "socratic" &&
+    config.bedrockProfileArns?.socratic &&
+    (!config.model || config.model === socraticTarget)
+  ) {
     return config.bedrockProfileArns.socratic;
   }
-  if (task === "synthesis" && config.bedrockProfileArns?.synthesis) {
+  if (
+    task === "synthesis" &&
+    config.bedrockProfileArns?.synthesis &&
+    (!config.model || config.model === socraticTarget)
+  ) {
     return config.bedrockProfileArns.synthesis;
   }
-  if (task === "extraction" && config.bedrockProfileArns?.extraction) {
+  if (
+    task === "extraction" &&
+    config.bedrockProfileArns?.extraction &&
+    (!config.model || config.model === "us.amazon.nova-lite-v1:0")
+  ) {
     return config.bedrockProfileArns.extraction;
   }
   return config.model;
