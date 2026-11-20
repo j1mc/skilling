@@ -16,6 +16,7 @@ if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === "function") {
 
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",
+  "content-length",
   "transfer-encoding",
   "keep-alive",
   "upgrade",
@@ -126,6 +127,7 @@ class LambdaResponseAdapter implements HttpResponseWriter {
   private readonly underlying: LambdaResponseStream;
   private readonly httpResponseStreamFactory: AwsLambdaRuntimeLike["HttpResponseStream"];
   private committedStream: LambdaResponseStream | null = null;
+  private hasWritten = false;
   private _writableEnded = false;
 
   constructor(
@@ -162,6 +164,7 @@ class LambdaResponseAdapter implements HttpResponseWriter {
     if (!this.committedStream) {
       this.writeHead(200);
     }
+    this.hasWritten = true;
     return this.committedStream!.write(chunk);
   }
 
@@ -170,8 +173,15 @@ class LambdaResponseAdapter implements HttpResponseWriter {
     if (!this.committedStream) {
       this.writeHead(200);
     }
+    if (chunk !== undefined) {
+      this.committedStream!.write(chunk);
+      this.hasWritten = true;
+    } else if (!this.hasWritten) {
+      this.committedStream!.write("");
+      this.hasWritten = true;
+    }
     this._writableEnded = true;
-    this.committedStream!.end(chunk);
+    this.committedStream!.end();
     this.emitter.emit("finish");
     return this;
   }

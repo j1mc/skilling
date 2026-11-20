@@ -752,7 +752,12 @@ describe("API auth, rate limits, 64KB body cap, SSE heartbeats & Lambda bridge",
 
     const streamState = new WeakMap<
       LambdaResponseStream,
-      { statusCode: number; headers: Record<string, string>; chunks: string[] }
+      {
+        statusCode: number;
+        headers: Record<string, string>;
+        pendingPrelude?: { statusCode: number; headers: Record<string, string> };
+        chunks: string[];
+      }
     >();
 
     const sharedRuntime = {
@@ -763,8 +768,7 @@ describe("API auth, rate limits, 64KB body cap, SSE heartbeats & Lambda bridge",
         ) {
           const st = streamState.get(underlying);
           if (st) {
-            st.statusCode = prelude.statusCode;
-            st.headers = prelude.headers;
+            st.pendingPrelude = prelude;
           }
           return underlying;
         },
@@ -777,6 +781,12 @@ describe("API auth, rate limits, 64KB body cap, SSE heartbeats & Lambda bridge",
 
       const stream: LambdaResponseStream = {
         write(chunk) {
+          const st = streamState.get(stream);
+          if (st?.pendingPrelude) {
+            st.statusCode = st.pendingPrelude.statusCode;
+            st.headers = st.pendingPrelude.headers;
+            st.pendingPrelude = undefined;
+          }
           chunks.push(
             typeof chunk === "string"
               ? chunk
@@ -784,15 +794,7 @@ describe("API auth, rate limits, 64KB body cap, SSE heartbeats & Lambda bridge",
           );
           return true;
         },
-        end(chunk) {
-          if (chunk) {
-            chunks.push(
-              typeof chunk === "string"
-                ? chunk
-                : Buffer.from(chunk).toString("utf8")
-            );
-          }
-        },
+        end() {},
         on(ev, listener) {
           emitter.on(ev, listener);
           return stream;
@@ -839,6 +841,7 @@ describe("API auth, rate limits, 64KB body cap, SSE heartbeats & Lambda bridge",
     await new Promise((r) => setTimeout(r, 5));
     await lambdaInvoke(makeEvent({ content: "Turn 3" }), s3.stream);
     expect(s3.getOutput().statusCode).toBe(429);
+    expect(s3.getOutput().headers["content-length"]).toBeUndefined();
     expect(JSON.parse(s3.getOutput().body).error.code).toBe("TOO_MANY_STREAMS");
 
     // Simulate client disconnect on s1 -> aborts upstream LLM
