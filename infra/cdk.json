@@ -1,0 +1,19 @@
+{
+  "app": "npx tsx bin/skilling.ts",
+  "context": {
+    "@aws-cdk/core:defaultCrossStackReferences": "strong",
+    "skilling:region": "us-east-1",
+    "skilling:enableWaf": false,
+    "skilling:customDomain": null,
+    "skilling:hostedZoneId": null,
+    "skilling:reservedConcurrency": null,
+    "skilling:enableKmsCmk": false,
+    "skilling:enableAwsBackup": false,
+    "skilling:enableAccessLogs": false,
+    "skilling:enableBudgetKillSwitch": true,
+    "skilling:monthlyBudgetUsd": 15,
+    "skilling:bedrockBudgetUsd": 10,
+    "skilling:alertEmail": "owner@example.com",
+    "skilling:allowLocalhostAuthCallback": false
+  }
+}
