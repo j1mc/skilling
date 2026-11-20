@@ -1,0 +1,201 @@
+name: Production Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Deploy Skilling to AWS Production
+    if: github.event_name == 'workflow_dispatch' || vars.AWS_DEPLOY_ROLE_ARN != ''
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            infra/package-lock.json
+
+      - name: Install root and infra dependencies
+        run: |
+          npm ci
+          npm --prefix infra ci
+
+      - name: Enforce app & Astryx quality gates
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+          npm run doctor
+          npx --no-install astryx doctor --built src/client
+
+      - name: Enforce CDK unit test and strict cdk-nag synthesis gate
+        working-directory: infra
+        run: |
+          npm run typecheck
+          npm test
+          npx cdk synth --strict --quiet
+
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Deploy CDK stacks (strict, zero hotswap)
+        working-directory: infra
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+          ALERT_EMAIL: ${{ vars.SKILLING_ALERT_EMAIL || 'owner@example.com' }}
+          CUSTOM_DOMAIN: ${{ vars.SKILLING_CUSTOM_DOMAIN || '' }}
+          HOSTED_ZONE_ID: ${{ vars.SKILLING_HOSTED_ZONE_ID || '' }}
+          ALLOWED_COGNITO_SUB: ${{ vars.ALLOWED_COGNITO_SUB || '' }}
+          RESERVED_CONCURRENCY: ${{ vars.SKILLING_RESERVED_CONCURRENCY || '' }}
+          OPENAI_ALLOWED_HOSTS: ${{ vars.OPENAI_ALLOWED_HOSTS || '' }}
+          ORIGIN_VERIFY_SECRET: ${{ secrets.ORIGIN_VERIFY_SECRET || '' }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          export AWS_PAGER=""
+          PRIOR_OUTPUTS="$(aws cloudformation describe-stacks --stack-name SkillingAppStack --query 'Stacks[0].Outputs' --output json 2>/dev/null || echo '[]')"
+          PRIOR_CF_DOMAIN="$(printf '%s' "$PRIOR_OUTPUTS" | node -e "const o=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log((o.find(x=>x.OutputKey==='CloudFrontDomainName')||{}).OutputValue||'');")"
+          PRIOR_DIST_ID="$(printf '%s' "$PRIOR_OUTPUTS" | node -e "const o=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log((o.find(x=>x.OutputKey==='CloudFrontDistributionId')||{}).OutputValue||'');")"
+
+          CTX_ARGS=(
+            -c "skilling:region=$AWS_REGION"
+            -c "skilling:alertEmail=$ALERT_EMAIL"
+            -c "skilling:githubRepository=$GITHUB_REPO"
+          )
+          if [[ -n "$CUSTOM_DOMAIN" && -n "$HOSTED_ZONE_ID" ]]; then
+            CTX_ARGS+=(-c "skilling:customDomain=$CUSTOM_DOMAIN" -c "skilling:hostedZoneId=$HOSTED_ZONE_ID")
+          fi
+          if [[ -n "$PRIOR_CF_DOMAIN" ]]; then
+            CTX_ARGS+=(-c "skilling:cloudfrontDomain=$PRIOR_CF_DOMAIN")
+          fi
+          if [[ -n "$PRIOR_DIST_ID" ]]; then
+            CTX_ARGS+=(-c "skilling:cloudfrontDistributionId=$PRIOR_DIST_ID")
+          fi
+          if [[ -n "$ALLOWED_COGNITO_SUB" ]]; then
+            CTX_ARGS+=(-c "skilling:allowedCognitoSub=$ALLOWED_COGNITO_SUB")
+          fi
+          if [[ -n "$RESERVED_CONCURRENCY" ]]; then
+            CTX_ARGS+=(-c "skilling:reservedConcurrency=$RESERVED_CONCURRENCY")
+          fi
+          if [[ -n "$OPENAI_ALLOWED_HOSTS" ]]; then
+            CTX_ARGS+=(-c "skilling:openaiAllowedHosts=$OPENAI_ALLOWED_HOSTS")
+          fi
+          if [[ -n "$ORIGIN_VERIFY_SECRET" ]]; then
+            CTX_ARGS+=(-c "skilling:originVerifySecret=$ORIGIN_VERIFY_SECRET")
+          fi
+
+          npx cdk deploy SkillingStatefulStack SkillingAppStack \
+            --strict \
+            --require-approval never \
+            --outputs-file /tmp/cdk-outputs.json \
+            "${CTX_ARGS[@]}"
+
+          CF_DOMAIN="$(node -e "const o=JSON.parse(require('fs').readFileSync('/tmp/cdk-outputs.json','utf8')); console.log(o.SkillingAppStack.CloudFrontDomainName);")"
+          DIST_ID="$(node -e "const o=JSON.parse(require('fs').readFileSync('/tmp/cdk-outputs.json','utf8')); console.log(o.SkillingAppStack.CloudFrontDistributionId);")"
+
+          # On first-ever deploy, bind discovered CloudFront domain & distribution ID back into Cognito callbacks and SPA OAC policy.
+          if [[ -z "$PRIOR_CF_DOMAIN" || -z "$PRIOR_DIST_ID" ]]; then
+            npx cdk deploy SkillingStatefulStack \
+              --strict \
+              --require-approval never \
+              "${CTX_ARGS[@]}" \
+              -c "skilling:cloudfrontDomain=$CF_DOMAIN" \
+              -c "skilling:cloudfrontDistributionId=$DIST_ID"
+          fi
+
+          node -e '
+            const fs = require("node:fs");
+            const out = JSON.parse(fs.readFileSync("/tmp/cdk-outputs.json", "utf8"));
+            const st = out.SkillingStatefulStack;
+            const app = out.SkillingAppStack;
+            const lines = [
+              `DSQL_CLUSTER_ENDPOINT=${st.DsqlClusterEndpoint}`,
+              `SKILLING_API_ROLE_ARN=${app.SkillingApiRoleArn}`,
+              `SKILLING_BACKUP_ROLE_ARN=${app.SkillingBackupRoleArn}`,
+              `COGNITO_AUTH_DOMAIN=${st.CognitoAuthDomain}`,
+              `COGNITO_CLIENT_ID=${st.CognitoClientId}`,
+              `SPA_BUCKET=${st.SpaBucketName}`,
+              `DIST_ID=${app.CloudFrontDistributionId}`,
+              `APP_URL=${app.AppUrl}`,
+              `API_FUNCTION_URL=${app.ApiFunctionUrl}`,
+            ];
+            fs.appendFileSync(process.env.GITHUB_ENV, lines.join("\n") + "\n");
+          '
+
+      - name: Run Aurora DSQL schema migrations & IAM role mappings
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+        run: npm run db:migrate:dsql
+
+      - name: Build production SPA with Cognito configuration & verify Astryx doctor
+        env:
+          VITE_AUTH_MODE: cognito
+          VITE_COGNITO_DOMAIN: https://${{ env.COGNITO_AUTH_DOMAIN }}
+          VITE_COGNITO_CLIENT_ID: ${{ env.COGNITO_CLIENT_ID }}
+          VITE_COGNITO_REDIRECT_URI: ${{ env.APP_URL }}/auth/callback
+          VITE_COGNITO_LOGOUT_URI: ${{ env.APP_URL }}/
+          VITE_COGNITO_SCOPES: openid email
+          VITE_ORIGIN_VERIFY_SECRET: ${{ secrets.ORIGIN_VERIFY_SECRET || '' }}
+        run: |
+          npm run build
+          npm run doctor
+
+      - name: Upload hashed SPA assets additively, publish no-cache index.html & invalidate edge
+        run: |
+          export AWS_PAGER=""
+          aws s3 sync dist/assets/ "s3://$SPA_BUCKET/assets/" \
+            --cache-control "public, max-age=31536000, immutable"
+
+          aws s3 cp dist/index.html "s3://$SPA_BUCKET/index.html" \
+            --cache-control "no-cache, no-store, must-revalidate" \
+            --content-type "text/html; charset=utf-8"
+
+          # Prune hashed assets older than 14 days no longer referenced in the active build.
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const localFiles = new Set(fs.readdirSync("dist/assets").map((f) => `assets/${f}`));
+            const cutoffMs = Date.now() - 14 * 24 * 60 * 60 * 1000;
+            const raw = execFileSync("aws", ["s3api", "list-objects-v2", "--bucket", process.env.SPA_BUCKET, "--prefix", "assets/", "--output", "json"], { encoding: "utf8" });
+            const contents = JSON.parse(raw).Contents || [];
+            for (const obj of contents) {
+              if (!localFiles.has(obj.Key) && Date.parse(obj.LastModified) < cutoffMs) {
+                execFileSync("aws", ["s3", "rm", `s3://${process.env.SPA_BUCKET}/${obj.Key}`], { stdio: "inherit" });
+              }
+            }
+          '
+
+          aws cloudfront create-invalidation \
+            --distribution-id "$DIST_ID" \
+            --paths "/index.html"
+
+      - name: Run post-deploy smoke verification
+        run: |
+          set -euo pipefail
+          HEALTH_STATUS="$(curl -sS -o /tmp/health.json -w '%{http_code}' "$APP_URL/api/health")"
+          test "$HEALTH_STATUS" = "200"
+
+          AUTH_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "$APP_URL/api/overview")"
+          test "$AUTH_STATUS" = "401"
+
+          DIRECT_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' "${API_FUNCTION_URL%/}/api/health")"
+          test "$DIRECT_STATUS" = "403"
+          echo "Smoke check passed: health=$HEALTH_STATUS, unauth_overview=$AUTH_STATUS, direct_url=$DIRECT_STATUS"

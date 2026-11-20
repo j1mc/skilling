@@ -1,0 +1,126 @@
+name: CI & Infrastructure Checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    # Weekly drift check every Monday at 09:15 UTC (PLAN.md §6.3)
+    - cron: "15 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  app-and-astryx-gate:
+    name: App Typecheck, Tests, Build & Astryx Doctor
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run unit and integration tests (SQLite + cloud contracts)
+        run: npm test
+
+      - name: Build frontend bundle
+        run: npm run build
+
+      - name: Verify built SPA with Astryx doctor
+        run: npm run doctor
+
+      - name: Verify JSX source purity with Astryx doctor
+        run: npx --no-install astryx doctor --built src/client
+
+  infra-synth-and-diff:
+    name: CDK Synth, cdk-nag & Replacement Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            infra/package-lock.json
+
+      - name: Install root and infra dependencies
+        run: |
+          npm ci
+          npm --prefix infra ci
+
+      - name: Typecheck CDK app and Lambda helpers
+        run: npm --prefix infra run typecheck
+
+      - name: Run CDK Stack & Handler unit tests
+        run: npm --prefix infra test
+
+      - name: Synthesize CDK stacks with strict cdk-nag checks
+        working-directory: infra
+        run: npx cdk synth --strict --quiet
+
+      - name: Assume read-only OIDC diff role (when configured)
+        if: |
+          (github.event_name == 'pull_request' || github.event_name == 'schedule') &&
+          vars.AWS_DIFF_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DIFF_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: PR cdk diff & stateful replacement guard
+        if: github.event_name == 'pull_request' && vars.AWS_DIFF_ROLE_ARN != ''
+        working-directory: infra
+        env:
+          HAS_OVERRIDE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'allow-stateful-replacement') }}
+          ALERT_EMAIL: ${{ vars.SKILLING_ALERT_EMAIL || 'owner@example.com' }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          export AWS_PAGER=""
+          APP_OUTPUTS="$(aws cloudformation describe-stacks --stack-name SkillingAppStack --query 'Stacks[0].Outputs' --output json 2>/dev/null || echo '[]')"
+          CF_DOMAIN="$(printf '%s' "$APP_OUTPUTS" | node -e "const o=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log((o.find(x=>x.OutputKey==='CloudFrontDomainName')||{}).OutputValue||'');")"
+          DIST_ID="$(printf '%s' "$APP_OUTPUTS" | node -e "const o=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log((o.find(x=>x.OutputKey==='CloudFrontDistributionId')||{}).OutputValue||'');")"
+
+          CTX_ARGS=(-c "skilling:alertEmail=$ALERT_EMAIL" -c "skilling:githubRepository=$GITHUB_REPO")
+          if [[ -n "$CF_DOMAIN" ]]; then
+            CTX_ARGS+=(-c "skilling:cloudfrontDomain=$CF_DOMAIN")
+          fi
+          if [[ -n "$DIST_ID" ]]; then
+            CTX_ARGS+=(-c "skilling:cloudfrontDistributionId=$DIST_ID")
+          fi
+
+          npx cdk diff SkillingStatefulStack --strict --no-color "${CTX_ARGS[@]}" 2>&1 | tee /tmp/stateful-diff.txt
+          npx cdk diff SkillingAppStack --strict --no-color "${CTX_ARGS[@]}"
+
+          if grep -Eq '\(requires replacement\)|\[-\]' /tmp/stateful-diff.txt; then
+            if [[ "$HAS_OVERRIDE_LABEL" != "true" ]]; then
+              echo "::error::Unexpected replacement or destruction detected in SkillingStatefulStack. Add PR label 'allow-stateful-replacement' after review if intentional."
+              exit 1
+            fi
+          fi
+
+      - name: Scheduled weekly CloudFormation drift check
+        if: github.event_name == 'schedule' && vars.AWS_DIFF_ROLE_ARN != ''
+        working-directory: infra
+        env:
+          ALERT_EMAIL: ${{ vars.SKILLING_ALERT_EMAIL || 'owner@example.com' }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          export AWS_PAGER=""
+          npx cdk drift SkillingStatefulStack SkillingAppStack --fail \
+            -c "skilling:alertEmail=$ALERT_EMAIL" \
+            -c "skilling:githubRepository=$GITHUB_REPO"
