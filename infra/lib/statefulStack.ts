@@ -121,9 +121,9 @@ export class SkillingStatefulStack extends Stack {
     this.dsqlClusterArn = dsqlCluster.attrResourceArn;
     this.dsqlEndpoint = `${dsqlCluster.attrIdentifier}.dsql.${this.region}.on.aws`;
 
-    // Amazon Cognito User Pool (Lite tier = $0/mo up to 10k MAUs, TOTP MFA required).
+    // Amazon Cognito User Pool (Essentials tier = $0/mo Always-Free up to 10k MAUs, supports RefreshTokenRotation + Managed Login v2).
     this.userPool = new cognito.UserPool(this, "SkillingUserPool", {
-      featurePlan: cognito.FeaturePlan.LITE,
+      featurePlan: cognito.FeaturePlan.ESSENTIALS,
       selfSignUpEnabled: false,
       signInAliases: { email: true },
       autoVerify: { email: true },
@@ -151,17 +151,17 @@ export class SkillingStatefulStack extends Stack {
       {
         id: "AwsSolutions-COG3",
         reason:
-          "Cognito Lite tier is used intentionally ($0/mo fixed vs paid Plus AdvancedSecurityMode); mitigated by AllowAdminCreateUserOnly, mandatory TOTP MFA, 12-char complex password policy, PKCE S256, and 15m tokens.",
+          "Cognito Essentials tier is used intentionally ($0/mo Always-Free up to 10k MAUs vs paid Plus AdvancedSecurityMode); mitigated by AllowAdminCreateUserOnly, mandatory TOTP MFA, 12-char complex password policy, PKCE S256 with token rotation, and 15m tokens.",
       },
       {
         id: "AwsSolutions-COG8",
         reason:
-          "Cognito Lite tier is used intentionally ($0/mo fixed vs paid Plus tier); mitigated by AllowAdminCreateUserOnly, mandatory TOTP MFA, 12-char complex password policy, PKCE S256, and 15m tokens.",
+          "Cognito Essentials tier is used intentionally ($0/mo Always-Free up to 10k MAUs vs paid Plus tier); mitigated by AllowAdminCreateUserOnly, mandatory TOTP MFA, 12-char complex password policy, PKCE S256 with token rotation, and 15m tokens.",
       }
     );
 
     // Stack-ID-derived immutable lowercase hex prefix avoids Cognito reserved-word collisions and physical replacements.
-    this.cognitoDomainPrefix = Fn.join("", [
+    const rawDomainPrefix = Fn.join("", [
       "skilling-",
       Fn.select(2, Fn.split("/", Aws.STACK_ID)),
     ]);
@@ -170,12 +170,16 @@ export class SkillingStatefulStack extends Stack {
       this,
       "SkillingUserPoolDomain",
       {
-        domain: this.cognitoDomainPrefix,
+        domain: rawDomainPrefix,
         userPoolId: this.userPool.userPoolId,
         managedLoginVersion: 2,
       }
     );
     userPoolDomain.overrideLogicalId("SkillingUserPoolDomain");
+
+    this.cognitoDomainPrefix = this.exportValue(rawDomainPrefix, {
+      name: `${this.stackName}-CognitoDomainPrefix`,
+    });
 
     const appHost =
       config.customDomain ?? config.cloudfrontDomain ?? "placeholder.cloudfront.net";
@@ -452,7 +456,7 @@ export class SkillingStatefulStack extends Stack {
       value: this.userPoolClient.userPoolClientId,
     });
     new cdk.CfnOutput(this, "CognitoAuthDomain", {
-      value: `${this.cognitoDomainPrefix}.auth.${this.region}.amazoncognito.com`,
+      value: `${rawDomainPrefix}.auth.${this.region}.amazoncognito.com`,
     });
     new cdk.CfnOutput(this, "SpaBucketName", {
       value: this.spaBucket.bucketName,

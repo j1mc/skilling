@@ -1370,6 +1370,7 @@ export class SkillingAppStack extends Stack {
               "cloudformation:DescribeStacks",
               "cloudformation:GetTemplate",
               "cloudformation:DetectStackDrift",
+              "cloudformation:DetectStackResourceDrift",
               "cloudformation:DescribeStackDriftDetectionStatus",
               "cloudformation:DescribeStackResourceDrifts",
             ],

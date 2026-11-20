@@ -136,9 +136,9 @@ describe("Skilling CDK stacks & CloudFront SPA rewrite", () => {
     // Zero customer-managed KMS keys when enableKmsCmk is false ($0/mo fixed cost)
     statefulTemplate.resourceCountIs("AWS::KMS::Key", 0);
 
-    // Cognito Lite tier + mandatory TOTP MFA + Managed Login v2 + PKCE rotation invariant
+    // Cognito Essentials tier + mandatory TOTP MFA + Managed Login v2 + PKCE rotation invariant
     statefulTemplate.hasResourceProperties("AWS::Cognito::UserPool", {
-      UserPoolTier: "LITE",
+      UserPoolTier: "ESSENTIALS",
       DeletionProtection: "ACTIVE",
       MfaConfiguration: "ON",
       EnabledMfas: ["SOFTWARE_TOKEN_MFA"],
