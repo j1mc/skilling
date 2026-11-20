@@ -79,7 +79,7 @@ export const DSQL_MIGRATIONS: ReadonlyArray<DsqlMigrationEntry> = [
     name: "005_idx_sessions_topic_started",
     isAsyncIndex: true,
     sql: `CREATE INDEX ASYNC IF NOT EXISTS idx_sessions_topic_started
-      ON sessions (topic_id, started_at DESC)`,
+      ON sessions (topic_id, started_at)`,
   },
   {
     name: "006_create_messages",
@@ -206,7 +206,7 @@ export const DSQL_MIGRATIONS: ReadonlyArray<DsqlMigrationEntry> = [
     name: "018_idx_card_reviews_card_time",
     isAsyncIndex: true,
     sql: `CREATE INDEX ASYNC IF NOT EXISTS idx_card_reviews_card_time
-      ON card_reviews (flashcard_id, reviewed_at DESC)`,
+      ON card_reviews (flashcard_id, reviewed_at)`,
   },
   {
     name: "019_create_kb_articles",
@@ -267,7 +267,7 @@ export const DSQL_MIGRATIONS: ReadonlyArray<DsqlMigrationEntry> = [
     name: "024_idx_kb_revisions_section_time",
     isAsyncIndex: true,
     sql: `CREATE INDEX ASYNC IF NOT EXISTS idx_kb_revisions_section_time
-      ON kb_revisions (section_id, created_at DESC)`,
+      ON kb_revisions (section_id, created_at)`,
   },
   {
     name: "025_create_kb_search_tokens",
@@ -430,13 +430,27 @@ export async function ensureAppRuntimeRoles(
   await ensureRoleExists(client, "skilling_app", existingRoles);
   await ensureRoleExists(client, "skilling_backup", existingRoles);
 
-  await client.query("GRANT USAGE ON SCHEMA public TO skilling_app");
+  const APP_RW_TABLES = [
+    "topics",
+    "subskills",
+    "sessions",
+    "messages",
+    "misconceptions",
+    "flashcards",
+    "card_reviews",
+    "kb_articles",
+    "kb_sections",
+    "kb_revisions",
+    "kb_search_tokens",
+    "app_settings",
+  ].join(", ");
+  const BACKUP_READ_TABLES = `${APP_RW_TABLES}, schema_migrations`;
+
   await client.query(
-    "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO skilling_app"
+    `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ${APP_RW_TABLES} TO skilling_app`
   );
-  await client.query("GRANT USAGE ON SCHEMA public TO skilling_backup");
   await client.query(
-    "GRANT SELECT ON ALL TABLES IN SCHEMA public TO skilling_backup"
+    `GRANT SELECT ON TABLE ${BACKUP_READ_TABLES} TO skilling_backup`
   );
 
   const mappingsToEnsure: Array<{

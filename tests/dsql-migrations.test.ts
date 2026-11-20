@@ -26,6 +26,7 @@ describe("DSQL migrations & DDL linting", () => {
       if (/^CREATE\s+INDEX\b/i.test(sql)) {
         expect(migration.isAsyncIndex).toBe(true);
         expect(sql).toMatch(/^CREATE\s+INDEX\s+ASYNC\s+IF\s+NOT\s+EXISTS\b/i);
+        expect(sql).not.toMatch(/\b(?:ASC|DESC)\b/i);
       }
     }
 
@@ -163,10 +164,10 @@ describe("DSQL migrations & DDL linting", () => {
     });
 
     expect(executed).toContain(
-      "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO skilling_app"
+      "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE topics, subskills, sessions, messages, misconceptions, flashcards, card_reviews, kb_articles, kb_sections, kb_revisions, kb_search_tokens, app_settings TO skilling_app"
     );
     expect(executed).toContain(
-      "GRANT SELECT ON ALL TABLES IN SCHEMA public TO skilling_backup"
+      "GRANT SELECT ON TABLE topics, subskills, sessions, messages, misconceptions, flashcards, card_reviews, kb_articles, kb_sections, kb_revisions, kb_search_tokens, app_settings, schema_migrations TO skilling_backup"
     );
     expect(
       executed.some((s) =>
