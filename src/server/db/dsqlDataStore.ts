@@ -24,18 +24,33 @@ import { stripSecretSettings } from "./snapshot.js";
 import { slugifyTitle } from "./sqliteDataStore.js";
 import type {
   AppendMessageInput,
+  ApplySubskillCheckInput,
+  CardReviewRecord,
+  CohortMetricRecord,
+  CommitSessionCardInput,
   CreateFlashcardInput,
   DataStore,
   FlashcardRecord,
+  FlashcardWithContextRecord,
   KbArticleRecord,
+  KbArticleSummaryRecord,
+  KbRevisionWithSectionRecord,
   KbSectionRecord,
   KbSearchHit,
+  ListFlashcardsFilter,
   MessageRecord,
+  MisconceptionRecord,
+  RecordFlashcardReviewInput,
   SessionRecord,
   SkillingSnapshot,
   SubskillRecord,
+  TopicRecord,
+  UpdateFlashcardInput,
+  UpdateSessionRecordInput,
+  UpdateTopicRecordInput,
   UpsertKbArticleInput,
   UpsertKbSectionInput,
+  UpsertMisconceptionInput,
   UpsertSubskillInput,
   WorkspaceOverviewCounts,
 } from "./types.js";
@@ -57,6 +72,126 @@ function isUniqueViolation(err: unknown): boolean {
 function buildSnippet(text: string): string {
   const normalized = text.replace(/\s+/g, " ").trim();
   return normalized.length > 200 ? `${normalized.slice(0, 197)}...` : normalized;
+}
+
+interface RawDsqlTopicRecordRow {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  target_level: number;
+  tutor_phase: TutorPhase;
+  current_subskill_id: string | null;
+  difficulty_bias: number;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapDsqlTopicRecordRow(r: RawDsqlTopicRecordRow): TopicRecord {
+  return {
+    id: r.id,
+    slug: r.slug,
+    title: r.title,
+    description: r.description,
+    targetLevel: Number(r.target_level) === 5 ? 5 : 4,
+    tutorPhase: r.tutor_phase,
+    currentSubskillId: r.current_subskill_id,
+    difficultyBias: Number(r.difficulty_bias ?? 0),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+interface RawDsqlFlashcardRow {
+  id: string;
+  topic_id: string;
+  subskill_id: string;
+  source_session_id: string;
+  card_type: CardType;
+  front: string;
+  back: string;
+  status: CardStatus;
+  fsrs_state: FsrsState;
+  due_at: string;
+  stability: number;
+  difficulty: number;
+  elapsed_days: number;
+  scheduled_days: number;
+  reps: number;
+  lapses: number;
+  consecutive_correct: number;
+  last_review_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapDsqlFlashcardRow(r: RawDsqlFlashcardRow): FlashcardRecord {
+  return {
+    id: r.id,
+    topicId: r.topic_id,
+    subskillId: r.subskill_id,
+    sourceSessionId: r.source_session_id,
+    cardType: r.card_type,
+    front: r.front,
+    back: r.back,
+    status: r.status,
+    fsrsState: r.fsrs_state,
+    dueAt: r.due_at,
+    stability: Number(r.stability),
+    difficulty: Number(r.difficulty),
+    elapsedDays: Number(r.elapsed_days),
+    scheduledDays: Number(r.scheduled_days),
+    reps: Number(r.reps),
+    lapses: Number(r.lapses),
+    consecutiveCorrect: Number(r.consecutive_correct),
+    lastReviewAt: r.last_review_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function mapDsqlMisconceptionRow(r: {
+  id: string;
+  topic_id: string;
+  subskill_id: string;
+  session_id: string;
+  description: string;
+  resolved: number;
+  created_at: string;
+  resolved_at: string | null;
+}): MisconceptionRecord {
+  return {
+    id: r.id,
+    topicId: r.topic_id,
+    subskillId: r.subskill_id,
+    sessionId: r.session_id,
+    description: r.description,
+    resolved: Number(r.resolved) === 1,
+    createdAt: r.created_at,
+    resolvedAt: r.resolved_at,
+  };
+}
+
+function mapDsqlSessionRow(row: {
+  id: string;
+  topic_id: string;
+  status: SessionStatus;
+  focus_subskill_id: string | null;
+  last_extracted_message_id: string | null;
+  summary_markdown: string | null;
+  started_at: string;
+  closed_at: string | null;
+}): SessionRecord {
+  return {
+    id: row.id,
+    topicId: row.topic_id,
+    status: row.status,
+    focusSubskillId: row.focus_subskill_id,
+    lastExtractedMessageId: row.last_extracted_message_id,
+    summaryMarkdown: row.summary_markdown,
+    startedAt: row.started_at,
+    closedAt: row.closed_at,
+  };
 }
 
 interface RawTopicSummaryRow {
@@ -454,10 +589,27 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
       return row ? mapTopicSummary(row) : null;
     },
 
+    async getTopicRecordById(id: string): Promise<TopicRecord | null> {
+      const res = await pool.query<RawDsqlTopicRecordRow>(
+        "SELECT * FROM topics WHERE id = $1",
+        [id]
+      );
+      return res.rows[0] ? mapDsqlTopicRecordRow(res.rows[0]) : null;
+    },
+
+    async getTopicRecordBySlug(slug: string): Promise<TopicRecord | null> {
+      const res = await pool.query<RawDsqlTopicRecordRow>(
+        "SELECT * FROM topics WHERE slug = $1",
+        [slug]
+      );
+      return res.rows[0] ? mapDsqlTopicRecordRow(res.rows[0]) : null;
+    },
+
     async createTopic(input: CreateTopicInput): Promise<TopicSummary> {
       const baseSlug = slugifyTitle(input.title);
       const targetLevel = input.targetLevel ?? 4;
       const description = input.description ?? "";
+      const tutorPhase = input.tutorPhase ?? "diagnostic";
 
       for (let attempt = 0; attempt < 6; attempt += 1) {
         const id = randomUUID();
@@ -491,8 +643,17 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
             await client.query(
               `INSERT INTO topics (
                  id, slug, title, description, target_level, tutor_phase, created_at, updated_at
-               ) VALUES ($1, $2, $3, $4, $5, 'diagnostic', $6, $7)`,
-              [id, candidate, input.title, description, targetLevel, now, now]
+               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+              [
+                id,
+                candidate,
+                input.title,
+                description,
+                targetLevel,
+                tutorPhase,
+                now,
+                now,
+              ]
             );
             return candidate;
           });
@@ -503,7 +664,7 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
             title: input.title,
             description,
             targetLevel,
-            tutorPhase: "diagnostic",
+            tutorPhase,
             subskillCount: 0,
             masteredSubskillCount: 0,
             migratedSubskillCount: 0,
@@ -519,6 +680,60 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
       }
 
       throw new Error("Failed to allocate unique topic slug.");
+    },
+
+    async updateTopic(
+      topicId: string,
+      patch: UpdateTopicRecordInput
+    ): Promise<TopicRecord | null> {
+      return runTx(async (client) => {
+        const existingRes = await client.query<RawDsqlTopicRecordRow>(
+          "SELECT * FROM topics WHERE id = $1",
+          [topicId]
+        );
+        const existing = existingRes.rows[0];
+        if (!existing) return null;
+
+        const now = new Date().toISOString();
+        const title = patch.title ?? existing.title;
+        const description = patch.description ?? existing.description;
+        const targetLevel = patch.targetLevel ?? Number(existing.target_level);
+        const tutorPhase = patch.tutorPhase ?? existing.tutor_phase;
+        const currentSubskillId =
+          patch.currentSubskillId !== undefined
+            ? patch.currentSubskillId
+            : existing.current_subskill_id;
+        const difficultyBias =
+          patch.difficultyBias ?? Number(existing.difficulty_bias ?? 0);
+
+        await client.query(
+          `UPDATE topics
+           SET title = $1, description = $2, target_level = $3, tutor_phase = $4,
+               current_subskill_id = $5, difficulty_bias = $6, updated_at = $7
+           WHERE id = $8`,
+          [
+            title,
+            description,
+            targetLevel,
+            tutorPhase,
+            currentSubskillId,
+            difficultyBias,
+            now,
+            topicId,
+          ]
+        );
+
+        return mapDsqlTopicRecordRow({
+          ...existing,
+          title,
+          description,
+          target_level: targetLevel,
+          tutor_phase: tutorPhase,
+          current_subskill_id: currentSubskillId,
+          difficulty_bias: difficultyBias,
+          updated_at: now,
+        });
+      });
     },
 
     async deleteTopic(topicId: string): Promise<boolean> {
@@ -678,6 +893,89 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
       return res.rows.map(mapSubskillRow);
     },
 
+    async getSubskillById(subskillId: string): Promise<SubskillRecord | null> {
+      const res = await pool.query<Parameters<typeof mapSubskillRow>[0]>(
+        "SELECT * FROM subskills WHERE id = $1",
+        [subskillId]
+      );
+      return res.rows[0] ? mapSubskillRow(res.rows[0]) : null;
+    },
+
+    async applySubskillCheck(
+      input: ApplySubskillCheckInput
+    ): Promise<SubskillRecord | null> {
+      const now = new Date().toISOString();
+      return runTx(async (client) => {
+        const res = await client.query<Parameters<typeof mapSubskillRow>[0]>(
+          "SELECT * FROM subskills WHERE id = $1",
+          [input.subskillId]
+        );
+        const current = res.rows[0];
+        if (!current) return null;
+
+        const curLevel = Number(current.level);
+        const curChecks = Number(current.independent_checks);
+        const curRecall = Number(current.unprompted_recall_passed);
+
+        const nextLevel = Math.max(0, Math.min(5, Math.round(input.newLevel)));
+        let nextChecks = curChecks;
+        let nextRecall = curRecall;
+
+        if (nextLevel !== curLevel) {
+          nextChecks = 0;
+          nextRecall = 0;
+        } else if (input.passed) {
+          nextChecks = curChecks + 1;
+          if (input.checkType === "unprompted_recall") {
+            nextRecall = 1;
+          }
+        }
+
+        const nextKbStatus: SubskillKbStatus =
+          current.kb_status === "migrated" &&
+          (nextLevel !== curLevel || !input.passed)
+            ? "update_pending"
+            : current.kb_status;
+
+        await client.query(
+          `UPDATE subskills
+           SET level = $1, independent_checks = $2, unprompted_recall_passed = $3,
+               kb_status = $4, updated_at = $5
+           WHERE id = $6`,
+          [
+            nextLevel,
+            nextChecks,
+            nextRecall,
+            nextKbStatus,
+            now,
+            input.subskillId,
+          ]
+        );
+
+        return mapSubskillRow({
+          ...current,
+          level: nextLevel,
+          independent_checks: nextChecks,
+          unprompted_recall_passed: nextRecall,
+          kb_status: nextKbStatus,
+          updated_at: now,
+        });
+      });
+    },
+
+    async updateSubskillKbStatus(
+      subskillId: string,
+      kbStatus: SubskillKbStatus
+    ): Promise<void> {
+      const now = new Date().toISOString();
+      await runTx(async (client) => {
+        await client.query(
+          "UPDATE subskills SET kb_status = $1, updated_at = $2 WHERE id = $3",
+          [kbStatus, now, subskillId]
+        );
+      });
+    },
+
     async deleteSubskill(subskillId: string): Promise<boolean> {
       const existsRes = await pool.query<{ id: string }>(
         "SELECT id FROM subskills WHERE id = $1",
@@ -743,6 +1041,83 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
       });
     },
 
+    async upsertMisconception(
+      input: UpsertMisconceptionInput
+    ): Promise<MisconceptionRecord> {
+      const now = new Date().toISOString();
+      const normalized = input.description.trim();
+      return runTx(async (client) => {
+        const res = await client.query<
+          Parameters<typeof mapDsqlMisconceptionRow>[0]
+        >(
+          "SELECT * FROM misconceptions WHERE topic_id = $1 AND subskill_id = $2 AND resolved = 0 ORDER BY created_at DESC",
+          [input.topicId, input.subskillId]
+        );
+        const exact = res.rows.find(
+          (r) => r.description.trim().toLowerCase() === normalized.toLowerCase()
+        );
+
+        if (input.resolved) {
+          const target = exact ?? res.rows[0];
+          if (target) {
+            await client.query(
+              "UPDATE misconceptions SET resolved = 1, resolved_at = $1 WHERE id = $2",
+              [now, target.id]
+            );
+            return mapDsqlMisconceptionRow({
+              ...target,
+              resolved: 1,
+              resolved_at: now,
+            });
+          }
+        } else if (exact) {
+          return mapDsqlMisconceptionRow(exact);
+        }
+
+        const id = randomUUID();
+        const resolvedFlag = input.resolved ? 1 : 0;
+        const resolvedAt = input.resolved ? now : null;
+        await client.query(
+          `INSERT INTO misconceptions (
+             id, topic_id, subskill_id, session_id, description, resolved, created_at, resolved_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            id,
+            input.topicId,
+            input.subskillId,
+            input.sessionId,
+            normalized,
+            resolvedFlag,
+            now,
+            resolvedAt,
+          ]
+        );
+
+        return {
+          id,
+          topicId: input.topicId,
+          subskillId: input.subskillId,
+          sessionId: input.sessionId,
+          description: normalized,
+          resolved: Boolean(input.resolved),
+          createdAt: now,
+          resolvedAt,
+        };
+      });
+    },
+
+    async listMisconceptionsByTopic(
+      topicId: string
+    ): Promise<MisconceptionRecord[]> {
+      const res = await pool.query<
+        Parameters<typeof mapDsqlMisconceptionRow>[0]
+      >(
+        "SELECT * FROM misconceptions WHERE topic_id = $1 ORDER BY resolved ASC, created_at DESC",
+        [topicId]
+      );
+      return res.rows.map(mapDsqlMisconceptionRow);
+    },
+
     async createSession(
       topicId: string,
       focusSubskillId: string | null = null
@@ -781,15 +1156,101 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
       }>("SELECT * FROM sessions WHERE id = $1", [sessionId]);
       const row = res.rows[0];
       if (!row) return null;
+      return mapDsqlSessionRow(row);
+    },
+
+    async listSessionsByTopic(topicId: string): Promise<SessionRecord[]> {
+      const res = await pool.query<Parameters<typeof mapDsqlSessionRow>[0]>(
+        "SELECT * FROM sessions WHERE topic_id = $1 ORDER BY started_at DESC",
+        [topicId]
+      );
+      return res.rows.map(mapDsqlSessionRow);
+    },
+
+    async updateSession(
+      sessionId: string,
+      patch: UpdateSessionRecordInput
+    ): Promise<SessionRecord | null> {
+      return runTx(async (client) => {
+        const existingRes = await client.query<
+          Parameters<typeof mapDsqlSessionRow>[0]
+        >("SELECT * FROM sessions WHERE id = $1", [sessionId]);
+        const existing = existingRes.rows[0];
+        if (!existing) return null;
+
+        const status = patch.status ?? existing.status;
+        const focusSubskillId =
+          patch.focusSubskillId !== undefined
+            ? patch.focusSubskillId
+            : existing.focus_subskill_id;
+        const lastExtractedMessageId =
+          patch.lastExtractedMessageId !== undefined
+            ? patch.lastExtractedMessageId
+            : existing.last_extracted_message_id;
+        const summaryMarkdown =
+          patch.summaryMarkdown !== undefined
+            ? patch.summaryMarkdown
+            : existing.summary_markdown;
+        const closedAt =
+          patch.closedAt !== undefined ? patch.closedAt : existing.closed_at;
+
+        await client.query(
+          `UPDATE sessions
+           SET status = $1, focus_subskill_id = $2, last_extracted_message_id = $3,
+               summary_markdown = $4, closed_at = $5
+           WHERE id = $6`,
+          [
+            status,
+            focusSubskillId,
+            lastExtractedMessageId,
+            summaryMarkdown,
+            closedAt,
+            sessionId,
+          ]
+        );
+
+        return {
+          id: existing.id,
+          topicId: existing.topic_id,
+          status,
+          focusSubskillId,
+          lastExtractedMessageId,
+          summaryMarkdown,
+          startedAt: existing.started_at,
+          closedAt,
+        };
+      });
+    },
+
+    async getOrCreateBookkeepingSession(topicId: string): Promise<SessionRecord> {
+      const existingRes = await pool.query<
+        Parameters<typeof mapDsqlSessionRow>[0]
+      >(
+        "SELECT * FROM sessions WHERE topic_id = $1 ORDER BY started_at DESC LIMIT 1",
+        [topicId]
+      );
+      if (existingRes.rows[0]) {
+        return mapDsqlSessionRow(existingRes.rows[0]);
+      }
+
+      const id = randomUUID();
+      const now = new Date().toISOString();
+      await runTx(async (client) => {
+        await client.query(
+          `INSERT INTO sessions (id, topic_id, status, started_at, closed_at)
+           VALUES ($1, $2, 'closed', $3, $4)`,
+          [id, topicId, now, now]
+        );
+      });
       return {
-        id: row.id,
-        topicId: row.topic_id,
-        status: row.status,
-        focusSubskillId: row.focus_subskill_id,
-        lastExtractedMessageId: row.last_extracted_message_id,
-        summaryMarkdown: row.summary_markdown,
-        startedAt: row.started_at,
-        closedAt: row.closed_at,
+        id,
+        topicId,
+        status: "closed",
+        focusSubskillId: null,
+        lastExtractedMessageId: null,
+        summaryMarkdown: null,
+        startedAt: now,
+        closedAt: now,
       };
     },
 
@@ -859,6 +1320,42 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
         sessionId,
       ]);
       return res.rows.map((r) => ({
+        id: r.id,
+        sessionId: r.session_id,
+        seq: Number(r.seq),
+        role: r.role,
+        content: r.content,
+        subskillId: r.subskill_id,
+        tutorPhase: r.tutor_phase,
+        metadataJson: r.metadata_json,
+        createdAt: r.created_at,
+      }));
+    },
+
+    async listMessagesByTopic(
+      topicId: string,
+      limit = 80
+    ): Promise<MessageRecord[]> {
+      const res = await pool.query<{
+        id: string;
+        session_id: string;
+        seq: number;
+        role: "user" | "assistant" | "system";
+        content: string;
+        subskill_id: string | null;
+        tutor_phase: TutorPhase | null;
+        metadata_json: string | null;
+        created_at: string;
+      }>(
+        `SELECT m.*
+         FROM messages m
+         JOIN sessions s ON s.id = m.session_id
+         WHERE s.topic_id = $1
+         ORDER BY m.created_at DESC, m.seq DESC
+         LIMIT $2`,
+        [topicId, limit]
+      );
+      return res.rows.reverse().map((r) => ({
         id: r.id,
         sessionId: r.session_id,
         seq: Number(r.seq),
@@ -941,6 +1438,445 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
           [cardId]
         );
         return (res.rowCount ?? 0) > 0;
+      });
+    },
+
+    async listFlashcards(
+      filter: ListFlashcardsFilter = {}
+    ): Promise<FlashcardWithContextRecord[]> {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+
+      if (filter.topicId) {
+        params.push(filter.topicId);
+        clauses.push(`f.topic_id = $${params.length}`);
+      }
+      if (filter.subskillId) {
+        params.push(filter.subskillId);
+        clauses.push(`f.subskill_id = $${params.length}`);
+      }
+      if (filter.status && filter.status !== "all") {
+        params.push(filter.status);
+        clauses.push(`f.status = $${params.length}`);
+      }
+      if (filter.fsrsState) {
+        params.push(filter.fsrsState);
+        clauses.push(`f.fsrs_state = $${params.length}`);
+      }
+      if (filter.dueBeforeIso) {
+        params.push(filter.dueBeforeIso);
+        clauses.push(`f.due_at <= $${params.length}`);
+      }
+      if (filter.query?.trim()) {
+        params.push(`%${filter.query.trim()}%`);
+        const pIdx = params.length;
+        clauses.push(
+          `(f.front ILIKE $${pIdx} OR f.back ILIKE $${pIdx} OR s.title ILIKE $${pIdx} OR t.title ILIKE $${pIdx})`
+        );
+      }
+
+      const whereSql =
+        clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      params.push(filter.limit ?? 200);
+      const limitIdx = params.length;
+
+      const res = await pool.query<
+        RawDsqlFlashcardRow & {
+          topic_title: string;
+          topic_slug: string;
+          subskill_title: string;
+          subskill_level: number;
+          subskill_kb_status: SubskillKbStatus;
+        }
+      >(
+        `SELECT
+           f.*,
+           t.title AS topic_title,
+           t.slug AS topic_slug,
+           s.title AS subskill_title,
+           s.level AS subskill_level,
+           s.kb_status AS subskill_kb_status
+         FROM flashcards f
+         JOIN topics t ON t.id = f.topic_id
+         JOIN subskills s ON s.id = f.subskill_id
+         ${whereSql}
+         ORDER BY f.due_at ASC, f.created_at DESC
+         LIMIT $${limitIdx}`,
+        params
+      );
+
+      return res.rows.map((r) => ({
+        ...mapDsqlFlashcardRow(r),
+        topicTitle: r.topic_title,
+        topicSlug: r.topic_slug,
+        subskillTitle: r.subskill_title,
+        subskillLevel: Number(r.subskill_level),
+        subskillKbStatus: r.subskill_kb_status,
+      }));
+    },
+
+    async getFlashcardById(
+      cardId: string
+    ): Promise<FlashcardWithContextRecord | null> {
+      const res = await pool.query<
+        RawDsqlFlashcardRow & {
+          topic_title: string;
+          topic_slug: string;
+          subskill_title: string;
+          subskill_level: number;
+          subskill_kb_status: SubskillKbStatus;
+        }
+      >(
+        `SELECT
+           f.*,
+           t.title AS topic_title,
+           t.slug AS topic_slug,
+           s.title AS subskill_title,
+           s.level AS subskill_level,
+           s.kb_status AS subskill_kb_status
+         FROM flashcards f
+         JOIN topics t ON t.id = f.topic_id
+         JOIN subskills s ON s.id = f.subskill_id
+         WHERE f.id = $1`,
+        [cardId]
+      );
+      const r = res.rows[0];
+      if (!r) return null;
+      return {
+        ...mapDsqlFlashcardRow(r),
+        topicTitle: r.topic_title,
+        topicSlug: r.topic_slug,
+        subskillTitle: r.subskill_title,
+        subskillLevel: Number(r.subskill_level),
+        subskillKbStatus: r.subskill_kb_status,
+      };
+    },
+
+    async updateFlashcard(
+      cardId: string,
+      patch: UpdateFlashcardInput
+    ): Promise<FlashcardRecord | null> {
+      return runTx(async (client) => {
+        const res = await client.query<RawDsqlFlashcardRow>(
+          "SELECT * FROM flashcards WHERE id = $1",
+          [cardId]
+        );
+        const existing = res.rows[0];
+        if (!existing) return null;
+
+        const now = new Date().toISOString();
+        const subskillId = patch.subskillId ?? existing.subskill_id;
+        const cardType = patch.cardType ?? existing.card_type;
+        const front = patch.front ?? existing.front;
+        const back = patch.back ?? existing.back;
+        const status = patch.status ?? existing.status;
+
+        await client.query(
+          `UPDATE flashcards
+           SET subskill_id = $1, card_type = $2, front = $3, back = $4, status = $5, updated_at = $6
+           WHERE id = $7`,
+          [subskillId, cardType, front, back, status, now, cardId]
+        );
+
+        return {
+          ...mapDsqlFlashcardRow(existing),
+          subskillId,
+          cardType,
+          front,
+          back,
+          status,
+          updatedAt: now,
+        };
+      });
+    },
+
+    async activateSessionDraftCards(
+      sessionId: string,
+      topicId: string,
+      cards: CommitSessionCardInput[]
+    ): Promise<FlashcardRecord[]> {
+      const now = new Date().toISOString();
+      return runTx(async (client) => {
+        const keepIds = new Set(
+          cards.map((c) => c.id).filter((id): id is string => Boolean(id))
+        );
+        const draftRes = await client.query<{ id: string }>(
+          "SELECT id FROM flashcards WHERE source_session_id = $1 AND status = 'draft'",
+          [sessionId]
+        );
+        const dropIds = draftRes.rows
+          .map((r) => r.id)
+          .filter((id) => !keepIds.has(id));
+        if (dropIds.length > 0) {
+          await client.query("DELETE FROM flashcards WHERE id = ANY($1)", [
+            dropIds,
+          ]);
+        }
+
+        const touchedSubskills = new Set<string>();
+        const committed: FlashcardRecord[] = [];
+
+        for (const item of cards) {
+          touchedSubskills.add(item.subskillId);
+          if (item.id) {
+            const upRes = await client.query(
+              `UPDATE flashcards
+               SET subskill_id = $1, card_type = $2, front = $3, back = $4,
+                   status = 'active', due_at = $5, updated_at = $6
+               WHERE id = $7 AND topic_id = $8`,
+              [
+                item.subskillId,
+                item.cardType,
+                item.front,
+                item.back,
+                now,
+                now,
+                item.id,
+                topicId,
+              ]
+            );
+            if ((upRes.rowCount ?? 0) > 0) {
+              const selRes = await client.query<RawDsqlFlashcardRow>(
+                "SELECT * FROM flashcards WHERE id = $1",
+                [item.id]
+              );
+              if (selRes.rows[0]) {
+                committed.push(mapDsqlFlashcardRow(selRes.rows[0]));
+                continue;
+              }
+            }
+          }
+
+          const id = item.id ?? randomUUID();
+          await client.query(
+            `INSERT INTO flashcards (
+               id, topic_id, subskill_id, source_session_id, card_type, front, back,
+               status, fsrs_state, due_at, stability, difficulty, elapsed_days,
+               scheduled_days, reps, lapses, consecutive_correct, last_review_at,
+               created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', 'new', $8, 0, 0, 0, 0, 0, 0, 0, NULL, $9, $10)`,
+            [
+              id,
+              topicId,
+              item.subskillId,
+              sessionId,
+              item.cardType,
+              item.front,
+              item.back,
+              now,
+              now,
+              now,
+            ]
+          );
+          committed.push({
+            id,
+            topicId,
+            subskillId: item.subskillId,
+            sourceSessionId: sessionId,
+            cardType: item.cardType,
+            front: item.front,
+            back: item.back,
+            status: "active",
+            fsrsState: "new",
+            dueAt: now,
+            stability: 0,
+            difficulty: 0,
+            elapsedDays: 0,
+            scheduledDays: 0,
+            reps: 0,
+            lapses: 0,
+            consecutiveCorrect: 0,
+            lastReviewAt: null,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+
+        const subskillIds = Array.from(touchedSubskills);
+        if (subskillIds.length > 0) {
+          await client.query(
+            `UPDATE subskills
+             SET kb_status = 'update_pending', updated_at = $1
+             WHERE id = ANY($2) AND kb_status = 'migrated'`,
+            [now, subskillIds]
+          );
+        }
+
+        return committed;
+      });
+    },
+
+    async recordFlashcardReview(
+      input: RecordFlashcardReviewInput
+    ): Promise<{ card: FlashcardRecord; review: CardReviewRecord } | null> {
+      const reviewId = randomUUID();
+      return runTx(async (client) => {
+        const existingRes = await client.query<RawDsqlFlashcardRow>(
+          "SELECT * FROM flashcards WHERE id = $1",
+          [input.flashcardId]
+        );
+        const existing = existingRes.rows[0];
+        if (!existing) return null;
+
+        await client.query(
+          `UPDATE flashcards
+           SET fsrs_state = $1, due_at = $2, stability = $3, difficulty = $4,
+               elapsed_days = $5, scheduled_days = $6, reps = $7, lapses = $8,
+               consecutive_correct = $9, last_review_at = $10, updated_at = $11
+           WHERE id = $12`,
+          [
+            input.stateAfter,
+            input.dueAt,
+            input.stabilityAfter,
+            input.difficultyAfter,
+            input.elapsedDays,
+            input.scheduledDays,
+            input.reps,
+            input.lapses,
+            input.consecutiveCorrect,
+            input.reviewedAt,
+            input.reviewedAt,
+            input.flashcardId,
+          ]
+        );
+
+        await client.query(
+          `INSERT INTO card_reviews (
+             id, flashcard_id, rating, elapsed_ms, state_before, state_after,
+             stability_after, difficulty_after, reviewed_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [
+            reviewId,
+            input.flashcardId,
+            input.rating,
+            input.elapsedMs ?? null,
+            input.stateBefore,
+            input.stateAfter,
+            input.stabilityAfter,
+            input.difficultyAfter,
+            input.reviewedAt,
+          ]
+        );
+
+        return {
+          card: {
+            ...mapDsqlFlashcardRow(existing),
+            fsrsState: input.stateAfter,
+            dueAt: input.dueAt,
+            stability: input.stabilityAfter,
+            difficulty: input.difficultyAfter,
+            elapsedDays: input.elapsedDays,
+            scheduledDays: input.scheduledDays,
+            reps: input.reps,
+            lapses: input.lapses,
+            consecutiveCorrect: input.consecutiveCorrect,
+            lastReviewAt: input.reviewedAt,
+            updatedAt: input.reviewedAt,
+          },
+          review: {
+            id: reviewId,
+            flashcardId: input.flashcardId,
+            rating: input.rating,
+            elapsedMs: input.elapsedMs ?? null,
+            stateBefore: input.stateBefore,
+            stateAfter: input.stateAfter,
+            stabilityAfter: input.stabilityAfter,
+            difficultyAfter: input.difficultyAfter,
+            reviewedAt: input.reviewedAt,
+          },
+        };
+      });
+    },
+
+    async listCohortMetrics(topicId?: string): Promise<CohortMetricRecord[]> {
+      const subRes = await pool.query<
+        Parameters<typeof mapSubskillRow>[0] & {
+          topic_title: string;
+          topic_slug: string;
+          target_level: number;
+          topic_updated_at: string;
+        }
+      >(
+        topicId
+          ? `SELECT s.*, t.title AS topic_title, t.slug AS topic_slug, t.target_level, t.updated_at AS topic_updated_at
+             FROM subskills s
+             JOIN topics t ON t.id = s.topic_id
+             WHERE s.topic_id = $1
+             ORDER BY s.sort_order ASC`
+          : `SELECT s.*, t.title AS topic_title, t.slug AS topic_slug, t.target_level, t.updated_at AS topic_updated_at
+             FROM subskills s
+             JOIN topics t ON t.id = s.topic_id
+             ORDER BY t.updated_at DESC, s.sort_order ASC`,
+        topicId ? [topicId] : []
+      );
+      if (subRes.rows.length === 0) return [];
+
+      const [cardsRes, turnsRes, secsRes] = await Promise.all([
+        pool.query<RawDsqlFlashcardRow>(
+          topicId
+            ? "SELECT * FROM flashcards WHERE topic_id = $1 AND status = 'active'"
+            : "SELECT * FROM flashcards WHERE status = 'active'",
+          topicId ? [topicId] : []
+        ),
+        pool.query<{ subskill_id: string; cnt: number }>(
+          topicId
+            ? `SELECT m.subskill_id, COUNT(*)::int AS cnt
+               FROM messages m
+               JOIN sessions s ON s.id = m.session_id
+               WHERE s.topic_id = $1 AND m.subskill_id IS NOT NULL
+               GROUP BY m.subskill_id`
+            : `SELECT m.subskill_id, COUNT(*)::int AS cnt
+               FROM messages m
+               WHERE m.subskill_id IS NOT NULL
+               GROUP BY m.subskill_id`,
+          topicId ? [topicId] : []
+        ),
+        pool.query<{
+          section_id: string;
+          subskill_id: string;
+          article_slug: string;
+        }>(
+          `SELECT ks.id AS section_id, ks.subskill_id, ka.slug AS article_slug
+           FROM kb_sections ks
+           JOIN kb_articles ka ON ka.id = ks.article_id
+           WHERE ks.subskill_id IS NOT NULL`
+        ),
+      ]);
+
+      const cardsBySubskill = new Map<string, FlashcardRecord[]>();
+      for (const row of cardsRes.rows) {
+        const list = cardsBySubskill.get(row.subskill_id) ?? [];
+        list.push(mapDsqlFlashcardRow(row));
+        cardsBySubskill.set(row.subskill_id, list);
+      }
+      const turnsBySubskill = new Map(
+        turnsRes.rows.map((r) => [r.subskill_id, Number(r.cnt ?? 0)])
+      );
+      const secBySubskill = new Map(
+        secsRes.rows.map((r) => [
+          r.subskill_id,
+          { sectionId: r.section_id, articleSlug: r.article_slug },
+        ])
+      );
+
+      return subRes.rows.map((s) => {
+        const mapped = mapSubskillRow(s);
+        const sec = secBySubskill.get(mapped.id);
+        return {
+          topicId: mapped.topicId,
+          topicTitle: s.topic_title,
+          topicSlug: s.topic_slug,
+          subskillId: mapped.id,
+          subskillTitle: mapped.title,
+          sortOrder: mapped.sortOrder,
+          level: mapped.level,
+          targetLevel: Number(s.target_level),
+          kbStatus: mapped.kbStatus,
+          turnCount: turnsBySubskill.get(mapped.id) ?? 0,
+          articleSlug: sec?.articleSlug ?? null,
+          sectionId: sec?.sectionId ?? null,
+          activeCards: cardsBySubskill.get(mapped.id) ?? [],
+        };
       });
     },
 
@@ -1058,6 +1994,93 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
       }
 
       return txResult.article;
+    },
+
+    async listKbArticleSummaries(): Promise<KbArticleSummaryRecord[]> {
+      const [artRes, secCountRes, subCountRes] = await Promise.all([
+        pool.query<Parameters<typeof mapKbArticleRow>[0]>(
+          "SELECT * FROM kb_articles ORDER BY updated_at DESC"
+        ),
+        pool.query<{ article_id: string; cnt: number }>(
+          "SELECT article_id, COUNT(*)::int AS cnt FROM kb_sections GROUP BY article_id"
+        ),
+        pool.query<{
+          topic_id: string;
+          total: number;
+          migrated: number;
+        }>(
+          `SELECT topic_id, COUNT(*)::int AS total,
+                  COALESCE(SUM(CASE WHEN kb_status = 'migrated' THEN 1 ELSE 0 END), 0)::int AS migrated
+           FROM subskills
+           GROUP BY topic_id`
+        ),
+      ]);
+
+      const secMap = new Map(
+        secCountRes.rows.map((r) => [r.article_id, Number(r.cnt ?? 0)])
+      );
+      const subMap = new Map(
+        subCountRes.rows.map((r) => [
+          r.topic_id,
+          { total: Number(r.total ?? 0), migrated: Number(r.migrated ?? 0) },
+        ])
+      );
+
+      return artRes.rows.map((r) => {
+        const sub = subMap.get(r.topic_id);
+        return {
+          ...mapKbArticleRow(r),
+          sectionCount: secMap.get(r.id) ?? 0,
+          migratedSubskillCount: sub?.migrated ?? 0,
+          totalSubskillCount: sub?.total ?? 0,
+        };
+      });
+    },
+
+    async getKbArticleBySlug(
+      slug: string
+    ): Promise<{ article: KbArticleRecord; sections: KbSectionRecord[] } | null> {
+      const artRes = await pool.query<Parameters<typeof mapKbArticleRow>[0]>(
+        "SELECT * FROM kb_articles WHERE slug = $1",
+        [slug]
+      );
+      const row = artRes.rows[0];
+      if (!row) return null;
+      const secRes = await pool.query<Parameters<typeof mapKbSectionRow>[0]>(
+        "SELECT * FROM kb_sections WHERE article_id = $1 ORDER BY sort_order ASC, updated_at ASC",
+        [row.id]
+      );
+      return {
+        article: mapKbArticleRow(row),
+        sections: secRes.rows.map(mapKbSectionRow),
+      };
+    },
+
+    async getKbArticleByTopicId(
+      topicId: string
+    ): Promise<{ article: KbArticleRecord; sections: KbSectionRecord[] } | null> {
+      const artRes = await pool.query<Parameters<typeof mapKbArticleRow>[0]>(
+        "SELECT * FROM kb_articles WHERE topic_id = $1",
+        [topicId]
+      );
+      const row = artRes.rows[0];
+      if (!row) return null;
+      const secRes = await pool.query<Parameters<typeof mapKbSectionRow>[0]>(
+        "SELECT * FROM kb_sections WHERE article_id = $1 ORDER BY sort_order ASC, updated_at ASC",
+        [row.id]
+      );
+      return {
+        article: mapKbArticleRow(row),
+        sections: secRes.rows.map(mapKbSectionRow),
+      };
+    },
+
+    async getKbSectionById(sectionId: string): Promise<KbSectionRecord | null> {
+      const res = await pool.query<Parameters<typeof mapKbSectionRow>[0]>(
+        "SELECT * FROM kb_sections WHERE id = $1",
+        [sectionId]
+      );
+      return res.rows[0] ? mapKbSectionRow(res.rows[0]) : null;
     },
 
     async upsertKbSection(
@@ -1245,6 +2268,41 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
         );
         return (res.rowCount ?? 0) > 0;
       });
+    },
+
+    async listKbRevisionsByArticle(
+      articleId: string
+    ): Promise<KbRevisionWithSectionRecord[]> {
+      const res = await pool.query<{
+        id: string;
+        section_id: string;
+        section_title: string;
+        trigger_type: KbRevisionTrigger;
+        change_summary: string;
+        snapshot_title: string;
+        snapshot_body_markdown: string;
+        snapshot_pitfalls_markdown: string;
+        created_at: string;
+      }>(
+        `SELECT r.*, s.title AS section_title
+         FROM kb_revisions r
+         JOIN kb_sections s ON s.id = r.section_id
+         WHERE s.article_id = $1
+         ORDER BY r.created_at DESC
+         LIMIT 100`,
+        [articleId]
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        sectionId: r.section_id,
+        sectionTitle: r.section_title,
+        triggerType: r.trigger_type,
+        changeSummary: r.change_summary,
+        snapshotTitle: r.snapshot_title,
+        snapshotBodyMarkdown: r.snapshot_body_markdown,
+        snapshotPitfallsMarkdown: r.snapshot_pitfalls_markdown,
+        createdAt: r.created_at,
+      }));
     },
 
     async restoreKbRevision(

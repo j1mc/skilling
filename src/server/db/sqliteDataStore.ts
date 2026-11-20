@@ -18,18 +18,33 @@ import { runMigrations } from "./migrations.js";
 import { stripSecretSettings } from "./snapshot.js";
 import type {
   AppendMessageInput,
+  ApplySubskillCheckInput,
+  CardReviewRecord,
+  CohortMetricRecord,
+  CommitSessionCardInput,
   CreateFlashcardInput,
   DataStore,
   FlashcardRecord,
+  FlashcardWithContextRecord,
   KbArticleRecord,
+  KbArticleSummaryRecord,
+  KbRevisionWithSectionRecord,
   KbSectionRecord,
   KbSearchHit,
+  ListFlashcardsFilter,
   MessageRecord,
+  MisconceptionRecord,
+  RecordFlashcardReviewInput,
   SessionRecord,
   SkillingSnapshot,
   SubskillRecord,
+  TopicRecord,
+  UpdateFlashcardInput,
+  UpdateSessionRecordInput,
+  UpdateTopicRecordInput,
   UpsertKbArticleInput,
   UpsertKbSectionInput,
+  UpsertMisconceptionInput,
   UpsertSubskillInput,
   WorkspaceOverviewCounts,
 } from "./types.js";
@@ -165,6 +180,126 @@ function mapKbSectionRow(row: {
 function buildSnippet(text: string): string {
   const normalized = text.replace(/\s+/g, " ").trim();
   return normalized.length > 200 ? `${normalized.slice(0, 197)}...` : normalized;
+}
+
+interface RawTopicRecordRow {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  target_level: number;
+  tutor_phase: TutorPhase;
+  current_subskill_id: string | null;
+  difficulty_bias: number;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapTopicRecordRow(r: RawTopicRecordRow): TopicRecord {
+  return {
+    id: r.id,
+    slug: r.slug,
+    title: r.title,
+    description: r.description,
+    targetLevel: r.target_level === 5 ? 5 : 4,
+    tutorPhase: r.tutor_phase,
+    currentSubskillId: r.current_subskill_id,
+    difficultyBias: r.difficulty_bias,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+interface RawFlashcardRow {
+  id: string;
+  topic_id: string;
+  subskill_id: string;
+  source_session_id: string;
+  card_type: CardType;
+  front: string;
+  back: string;
+  status: CardStatus;
+  fsrs_state: FsrsState;
+  due_at: string;
+  stability: number;
+  difficulty: number;
+  elapsed_days: number;
+  scheduled_days: number;
+  reps: number;
+  lapses: number;
+  consecutive_correct: number;
+  last_review_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapFlashcardRow(r: RawFlashcardRow): FlashcardRecord {
+  return {
+    id: r.id,
+    topicId: r.topic_id,
+    subskillId: r.subskill_id,
+    sourceSessionId: r.source_session_id,
+    cardType: r.card_type,
+    front: r.front,
+    back: r.back,
+    status: r.status,
+    fsrsState: r.fsrs_state,
+    dueAt: r.due_at,
+    stability: r.stability,
+    difficulty: r.difficulty,
+    elapsedDays: r.elapsed_days,
+    scheduledDays: r.scheduled_days,
+    reps: r.reps,
+    lapses: r.lapses,
+    consecutiveCorrect: r.consecutive_correct,
+    lastReviewAt: r.last_review_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function mapMisconceptionRow(r: {
+  id: string;
+  topic_id: string;
+  subskill_id: string;
+  session_id: string;
+  description: string;
+  resolved: number;
+  created_at: string;
+  resolved_at: string | null;
+}): MisconceptionRecord {
+  return {
+    id: r.id,
+    topicId: r.topic_id,
+    subskillId: r.subskill_id,
+    sessionId: r.session_id,
+    description: r.description,
+    resolved: r.resolved === 1,
+    createdAt: r.created_at,
+    resolvedAt: r.resolved_at,
+  };
+}
+
+function mapSessionRow(row: {
+  id: string;
+  topic_id: string;
+  status: SessionStatus;
+  focus_subskill_id: string | null;
+  last_extracted_message_id: string | null;
+  summary_markdown: string | null;
+  started_at: string;
+  closed_at: string | null;
+}): SessionRecord {
+  return {
+    id: row.id,
+    topicId: row.topic_id,
+    status: row.status,
+    focusSubskillId: row.focus_subskill_id,
+    lastExtractedMessageId: row.last_extracted_message_id,
+    summaryMarkdown: row.summary_markdown,
+    startedAt: row.started_at,
+    closedAt: row.closed_at,
+  };
 }
 
 const TOPIC_SUMMARY_SELECT = `
@@ -322,18 +457,33 @@ export function createSqliteDataStore(
       return row ? mapTopicSummary(row) : null;
     },
 
+    async getTopicRecordById(id: string): Promise<TopicRecord | null> {
+      const row = db
+        .prepare("SELECT * FROM topics WHERE id = ?")
+        .get(id) as RawTopicRecordRow | undefined;
+      return row ? mapTopicRecordRow(row) : null;
+    },
+
+    async getTopicRecordBySlug(slug: string): Promise<TopicRecord | null> {
+      const row = db
+        .prepare("SELECT * FROM topics WHERE slug = ?")
+        .get(slug) as RawTopicRecordRow | undefined;
+      return row ? mapTopicRecordRow(row) : null;
+    },
+
     async createTopic(input: CreateTopicInput): Promise<TopicSummary> {
       const id = randomUUID();
       const slug = generateUniqueSlug(db, input.title);
       const now = new Date().toISOString();
       const targetLevel = input.targetLevel ?? 4;
       const description = input.description ?? "";
+      const tutorPhase = input.tutorPhase ?? "diagnostic";
 
       db.prepare(`
         INSERT INTO topics (
           id, slug, title, description, target_level, tutor_phase, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 'diagnostic', ?, ?)
-      `).run(id, slug, input.title, description, targetLevel, now, now);
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, slug, input.title, description, targetLevel, tutorPhase, now, now);
 
       return {
         id,
@@ -341,13 +491,55 @@ export function createSqliteDataStore(
         title: input.title,
         description,
         targetLevel,
-        tutorPhase: "diagnostic",
+        tutorPhase,
         subskillCount: 0,
         masteredSubskillCount: 0,
         migratedSubskillCount: 0,
         dueCardCount: 0,
         updatedAt: now,
       };
+    },
+
+    async updateTopic(
+      topicId: string,
+      patch: UpdateTopicRecordInput
+    ): Promise<TopicRecord | null> {
+      const existing = db
+        .prepare("SELECT * FROM topics WHERE id = ?")
+        .get(topicId) as RawTopicRecordRow | undefined;
+      if (!existing) return null;
+
+      const now = new Date().toISOString();
+      const title = patch.title ?? existing.title;
+      const description = patch.description ?? existing.description;
+      const targetLevel = patch.targetLevel ?? existing.target_level;
+      const tutorPhase = patch.tutorPhase ?? existing.tutor_phase;
+      const currentSubskillId =
+        patch.currentSubskillId !== undefined
+          ? patch.currentSubskillId
+          : existing.current_subskill_id;
+      const difficultyBias = patch.difficultyBias ?? existing.difficulty_bias;
+
+      db.prepare(`
+        UPDATE topics
+        SET title = ?, description = ?, target_level = ?, tutor_phase = ?,
+            current_subskill_id = ?, difficulty_bias = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        title,
+        description,
+        targetLevel,
+        tutorPhase,
+        currentSubskillId,
+        difficultyBias,
+        now,
+        topicId
+      );
+
+      const updated = db
+        .prepare("SELECT * FROM topics WHERE id = ?")
+        .get(topicId) as RawTopicRecordRow;
+      return mapTopicRecordRow(updated);
     },
 
     async deleteTopic(topicId: string): Promise<boolean> {
@@ -437,6 +629,80 @@ export function createSqliteDataStore(
       return rows.map(mapSubskillRow);
     },
 
+    async getSubskillById(subskillId: string): Promise<SubskillRecord | null> {
+      const row = db
+        .prepare("SELECT * FROM subskills WHERE id = ?")
+        .get(subskillId) as Parameters<typeof mapSubskillRow>[0] | undefined;
+      return row ? mapSubskillRow(row) : null;
+    },
+
+    async applySubskillCheck(
+      input: ApplySubskillCheckInput
+    ): Promise<SubskillRecord | null> {
+      const now = new Date().toISOString();
+      const tx = db.transaction(() => {
+        const current = db
+          .prepare("SELECT * FROM subskills WHERE id = ?")
+          .get(input.subskillId) as
+          | Parameters<typeof mapSubskillRow>[0]
+          | undefined;
+        if (!current) return null;
+
+        const nextLevel = Math.max(0, Math.min(5, Math.round(input.newLevel)));
+        let nextChecks = current.independent_checks;
+        let nextRecall = current.unprompted_recall_passed;
+
+        if (nextLevel > current.level) {
+          nextChecks = 0;
+          nextRecall = 0;
+        } else if (nextLevel < current.level) {
+          nextChecks = 0;
+          nextRecall = 0;
+        } else if (input.passed) {
+          nextChecks = current.independent_checks + 1;
+          if (input.checkType === "unprompted_recall") {
+            nextRecall = 1;
+          }
+        }
+
+        const nextKbStatus: SubskillKbStatus =
+          current.kb_status === "migrated" &&
+          (nextLevel !== current.level || !input.passed)
+            ? "update_pending"
+            : current.kb_status;
+
+        db.prepare(`
+          UPDATE subskills
+          SET level = ?, independent_checks = ?, unprompted_recall_passed = ?,
+              kb_status = ?, updated_at = ?
+          WHERE id = ?
+        `).run(
+          nextLevel,
+          nextChecks,
+          nextRecall,
+          nextKbStatus,
+          now,
+          input.subskillId
+        );
+
+        const updated = db
+          .prepare("SELECT * FROM subskills WHERE id = ?")
+          .get(input.subskillId) as Parameters<typeof mapSubskillRow>[0];
+        return mapSubskillRow(updated);
+      });
+      return tx();
+    },
+
+    async updateSubskillKbStatus(
+      subskillId: string,
+      kbStatus: SubskillKbStatus
+    ): Promise<void> {
+      const now = new Date().toISOString();
+      db.prepare(
+        "UPDATE subskills SET kb_status = ?, updated_at = ? WHERE id = ?"
+      ).run(kbStatus, now, subskillId);
+    },
+
     async deleteSubskill(subskillId: string): Promise<boolean> {
       const tx = db.transaction(() => {
         db.prepare(
@@ -448,6 +714,81 @@ export function createSqliteDataStore(
         return res.changes > 0;
       });
       return tx();
+    },
+
+    async upsertMisconception(
+      input: UpsertMisconceptionInput
+    ): Promise<MisconceptionRecord> {
+      const now = new Date().toISOString();
+      const normalized = input.description.trim();
+      const tx = db.transaction(() => {
+        const existingOpen = db
+          .prepare(
+            "SELECT * FROM misconceptions WHERE topic_id = ? AND subskill_id = ? AND resolved = 0 ORDER BY created_at DESC"
+          )
+          .all(input.topicId, input.subskillId) as Array<
+          Parameters<typeof mapMisconceptionRow>[0]
+        >;
+
+        const exact = existingOpen.find(
+          (row) => row.description.trim().toLowerCase() === normalized.toLowerCase()
+        );
+
+        if (input.resolved) {
+          const target = exact ?? existingOpen[0];
+          if (target) {
+            db.prepare(
+              "UPDATE misconceptions SET resolved = 1, resolved_at = ? WHERE id = ?"
+            ).run(now, target.id);
+            const updated = db
+              .prepare("SELECT * FROM misconceptions WHERE id = ?")
+              .get(target.id) as Parameters<typeof mapMisconceptionRow>[0];
+            return mapMisconceptionRow(updated);
+          }
+        } else if (exact) {
+          return mapMisconceptionRow(exact);
+        }
+
+        const id = randomUUID();
+        const resolvedFlag = input.resolved ? 1 : 0;
+        const resolvedAt = input.resolved ? now : null;
+        db.prepare(`
+          INSERT INTO misconceptions (
+            id, topic_id, subskill_id, session_id, description, resolved, created_at, resolved_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          id,
+          input.topicId,
+          input.subskillId,
+          input.sessionId,
+          normalized,
+          resolvedFlag,
+          now,
+          resolvedAt
+        );
+        return {
+          id,
+          topicId: input.topicId,
+          subskillId: input.subskillId,
+          sessionId: input.sessionId,
+          description: normalized,
+          resolved: Boolean(input.resolved),
+          createdAt: now,
+          resolvedAt,
+        };
+      });
+      return tx();
+    },
+
+    async listMisconceptionsByTopic(
+      topicId: string
+    ): Promise<MisconceptionRecord[]> {
+      const rows = db
+        .prepare(
+          "SELECT * FROM misconceptions WHERE topic_id = ? ORDER BY resolved ASC, created_at DESC"
+        )
+        .all(topicId) as Array<Parameters<typeof mapMisconceptionRow>[0]>;
+      return rows.map(mapMisconceptionRow);
     },
 
     async createSession(
@@ -488,15 +829,88 @@ export function createSqliteDataStore(
           }
         | undefined;
       if (!row) return null;
+      return mapSessionRow(row);
+    },
+
+    async listSessionsByTopic(topicId: string): Promise<SessionRecord[]> {
+      const rows = db
+        .prepare(
+          "SELECT * FROM sessions WHERE topic_id = ? ORDER BY started_at DESC"
+        )
+        .all(topicId) as Array<Parameters<typeof mapSessionRow>[0]>;
+      return rows.map(mapSessionRow);
+    },
+
+    async updateSession(
+      sessionId: string,
+      patch: UpdateSessionRecordInput
+    ): Promise<SessionRecord | null> {
+      const existing = db
+        .prepare("SELECT * FROM sessions WHERE id = ?")
+        .get(sessionId) as Parameters<typeof mapSessionRow>[0] | undefined;
+      if (!existing) return null;
+
+      const status = patch.status ?? existing.status;
+      const focusSubskillId =
+        patch.focusSubskillId !== undefined
+          ? patch.focusSubskillId
+          : existing.focus_subskill_id;
+      const lastExtractedMessageId =
+        patch.lastExtractedMessageId !== undefined
+          ? patch.lastExtractedMessageId
+          : existing.last_extracted_message_id;
+      const summaryMarkdown =
+        patch.summaryMarkdown !== undefined
+          ? patch.summaryMarkdown
+          : existing.summary_markdown;
+      const closedAt =
+        patch.closedAt !== undefined ? patch.closedAt : existing.closed_at;
+
+      db.prepare(`
+        UPDATE sessions
+        SET status = ?, focus_subskill_id = ?, last_extracted_message_id = ?,
+            summary_markdown = ?, closed_at = ?
+        WHERE id = ?
+      `).run(
+        status,
+        focusSubskillId,
+        lastExtractedMessageId,
+        summaryMarkdown,
+        closedAt,
+        sessionId
+      );
+
+      const updated = db
+        .prepare("SELECT * FROM sessions WHERE id = ?")
+        .get(sessionId) as Parameters<typeof mapSessionRow>[0];
+      return mapSessionRow(updated);
+    },
+
+    async getOrCreateBookkeepingSession(topicId: string): Promise<SessionRecord> {
+      const existing = db
+        .prepare(
+          "SELECT * FROM sessions WHERE topic_id = ? ORDER BY started_at DESC LIMIT 1"
+        )
+        .get(topicId) as Parameters<typeof mapSessionRow>[0] | undefined;
+      if (existing) {
+        return mapSessionRow(existing);
+      }
+
+      const id = randomUUID();
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO sessions (id, topic_id, status, started_at, closed_at)
+        VALUES (?, ?, 'closed', ?, ?)
+      `).run(id, topicId, now, now);
       return {
-        id: row.id,
-        topicId: row.topic_id,
-        status: row.status,
-        focusSubskillId: row.focus_subskill_id,
-        lastExtractedMessageId: row.last_extracted_message_id,
-        summaryMarkdown: row.summary_markdown,
-        startedAt: row.started_at,
-        closedAt: row.closed_at,
+        id,
+        topicId,
+        status: "closed",
+        focusSubskillId: null,
+        lastExtractedMessageId: null,
+        summaryMarkdown: null,
+        startedAt: now,
+        closedAt: now,
       };
     },
 
@@ -555,6 +969,43 @@ export function createSqliteDataStore(
         created_at: string;
       }>;
       return rows.map((r) => ({
+        id: r.id,
+        sessionId: r.session_id,
+        seq: r.seq,
+        role: r.role,
+        content: r.content,
+        subskillId: r.subskill_id,
+        tutorPhase: r.tutor_phase,
+        metadataJson: r.metadata_json,
+        createdAt: r.created_at,
+      }));
+    },
+
+    async listMessagesByTopic(
+      topicId: string,
+      limit = 80
+    ): Promise<MessageRecord[]> {
+      const rows = db
+        .prepare(`
+          SELECT m.*
+          FROM messages m
+          JOIN sessions s ON s.id = m.session_id
+          WHERE s.topic_id = ?
+          ORDER BY m.created_at DESC, m.seq DESC
+          LIMIT ?
+        `)
+        .all(topicId, limit) as Array<{
+        id: string;
+        session_id: string;
+        seq: number;
+        role: "user" | "assistant" | "system";
+        content: string;
+        subskill_id: string | null;
+        tutor_phase: TutorPhase | null;
+        metadata_json: string | null;
+        created_at: string;
+      }>;
+      return rows.reverse().map((r) => ({
         id: r.id,
         sessionId: r.session_id,
         seq: r.seq,
@@ -633,6 +1084,413 @@ export function createSqliteDataStore(
       return res.changes > 0;
     },
 
+    async listFlashcards(
+      filter: ListFlashcardsFilter = {}
+    ): Promise<FlashcardWithContextRecord[]> {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+
+      if (filter.topicId) {
+        clauses.push("f.topic_id = ?");
+        params.push(filter.topicId);
+      }
+      if (filter.subskillId) {
+        clauses.push("f.subskill_id = ?");
+        params.push(filter.subskillId);
+      }
+      if (filter.status && filter.status !== "all") {
+        clauses.push("f.status = ?");
+        params.push(filter.status);
+      }
+      if (filter.fsrsState) {
+        clauses.push("f.fsrs_state = ?");
+        params.push(filter.fsrsState);
+      }
+      if (filter.dueBeforeIso) {
+        clauses.push("f.due_at <= ?");
+        params.push(filter.dueBeforeIso);
+      }
+      if (filter.query?.trim()) {
+        const q = `%${filter.query.trim().toLowerCase()}%`;
+        clauses.push(
+          "(LOWER(f.front) LIKE ? OR LOWER(f.back) LIKE ? OR LOWER(s.title) LIKE ? OR LOWER(t.title) LIKE ?)"
+        );
+        params.push(q, q, q, q);
+      }
+
+      const whereSql =
+        clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const limit = filter.limit ?? 200;
+      params.push(limit);
+
+      const rows = db
+        .prepare(`
+          SELECT
+            f.*,
+            t.title AS topic_title,
+            t.slug AS topic_slug,
+            s.title AS subskill_title,
+            s.level AS subskill_level,
+            s.kb_status AS subskill_kb_status
+          FROM flashcards f
+          JOIN topics t ON t.id = f.topic_id
+          JOIN subskills s ON s.id = f.subskill_id
+          ${whereSql}
+          ORDER BY f.due_at ASC, f.created_at DESC
+          LIMIT ?
+        `)
+        .all(...params) as Array<
+        RawFlashcardRow & {
+          topic_title: string;
+          topic_slug: string;
+          subskill_title: string;
+          subskill_level: number;
+          subskill_kb_status: SubskillKbStatus;
+        }
+      >;
+
+      return rows.map((r) => ({
+        ...mapFlashcardRow(r),
+        topicTitle: r.topic_title,
+        topicSlug: r.topic_slug,
+        subskillTitle: r.subskill_title,
+        subskillLevel: r.subskill_level,
+        subskillKbStatus: r.subskill_kb_status,
+      }));
+    },
+
+    async getFlashcardById(
+      cardId: string
+    ): Promise<FlashcardWithContextRecord | null> {
+      const row = db
+        .prepare(`
+          SELECT
+            f.*,
+            t.title AS topic_title,
+            t.slug AS topic_slug,
+            s.title AS subskill_title,
+            s.level AS subskill_level,
+            s.kb_status AS subskill_kb_status
+          FROM flashcards f
+          JOIN topics t ON t.id = f.topic_id
+          JOIN subskills s ON s.id = f.subskill_id
+          WHERE f.id = ?
+        `)
+        .get(cardId) as
+        | (RawFlashcardRow & {
+            topic_title: string;
+            topic_slug: string;
+            subskill_title: string;
+            subskill_level: number;
+            subskill_kb_status: SubskillKbStatus;
+          })
+        | undefined;
+      if (!row) return null;
+      return {
+        ...mapFlashcardRow(row),
+        topicTitle: row.topic_title,
+        topicSlug: row.topic_slug,
+        subskillTitle: row.subskill_title,
+        subskillLevel: row.subskill_level,
+        subskillKbStatus: row.subskill_kb_status,
+      };
+    },
+
+    async updateFlashcard(
+      cardId: string,
+      patch: UpdateFlashcardInput
+    ): Promise<FlashcardRecord | null> {
+      const existing = db
+        .prepare("SELECT * FROM flashcards WHERE id = ?")
+        .get(cardId) as RawFlashcardRow | undefined;
+      if (!existing) return null;
+
+      const now = new Date().toISOString();
+      const subskillId = patch.subskillId ?? existing.subskill_id;
+      const cardType = patch.cardType ?? existing.card_type;
+      const front = patch.front ?? existing.front;
+      const back = patch.back ?? existing.back;
+      const status = patch.status ?? existing.status;
+
+      db.prepare(`
+        UPDATE flashcards
+        SET subskill_id = ?, card_type = ?, front = ?, back = ?, status = ?, updated_at = ?
+        WHERE id = ?
+      `).run(subskillId, cardType, front, back, status, now, cardId);
+
+      const updated = db
+        .prepare("SELECT * FROM flashcards WHERE id = ?")
+        .get(cardId) as RawFlashcardRow;
+      return mapFlashcardRow(updated);
+    },
+
+    async activateSessionDraftCards(
+      sessionId: string,
+      topicId: string,
+      cards: CommitSessionCardInput[]
+    ): Promise<FlashcardRecord[]> {
+      const now = new Date().toISOString();
+      const tx = db.transaction(() => {
+        const keepIds = new Set(
+          cards.map((c) => c.id).filter((id): id is string => Boolean(id))
+        );
+        const existingDrafts = db
+          .prepare(
+            "SELECT id FROM flashcards WHERE source_session_id = ? AND status = 'draft'"
+          )
+          .all(sessionId) as Array<{ id: string }>;
+
+        const delStmt = db.prepare("DELETE FROM flashcards WHERE id = ?");
+        for (const d of existingDrafts) {
+          if (!keepIds.has(d.id)) {
+            delStmt.run(d.id);
+          }
+        }
+
+        const updateStmt = db.prepare(`
+          UPDATE flashcards
+          SET subskill_id = ?, card_type = ?, front = ?, back = ?,
+              status = 'active', due_at = ?, updated_at = ?
+          WHERE id = ? AND topic_id = ?
+        `);
+        const insertStmt = db.prepare(`
+          INSERT INTO flashcards (
+            id, topic_id, subskill_id, source_session_id, card_type, front, back,
+            status, fsrs_state, due_at, stability, difficulty, elapsed_days,
+            scheduled_days, reps, lapses, consecutive_correct, last_review_at,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 'new', ?, 0, 0, 0, 0, 0, 0, 0, NULL, ?, ?)
+        `);
+
+        const touchedSubskills = new Set<string>();
+        const committed: FlashcardRecord[] = [];
+
+        for (const item of cards) {
+          touchedSubskills.add(item.subskillId);
+          if (item.id) {
+            const res = updateStmt.run(
+              item.subskillId,
+              item.cardType,
+              item.front,
+              item.back,
+              now,
+              now,
+              item.id,
+              topicId
+            );
+            if (res.changes > 0) {
+              const row = db
+                .prepare("SELECT * FROM flashcards WHERE id = ?")
+                .get(item.id) as RawFlashcardRow;
+              committed.push(mapFlashcardRow(row));
+              continue;
+            }
+          }
+
+          const id = item.id ?? randomUUID();
+          insertStmt.run(
+            id,
+            topicId,
+            item.subskillId,
+            sessionId,
+            item.cardType,
+            item.front,
+            item.back,
+            now,
+            now,
+            now
+          );
+          const row = db
+            .prepare("SELECT * FROM flashcards WHERE id = ?")
+            .get(id) as RawFlashcardRow;
+          committed.push(mapFlashcardRow(row));
+        }
+
+        const markPendingStmt = db.prepare(`
+          UPDATE subskills
+          SET kb_status = 'update_pending', updated_at = ?
+          WHERE id = ? AND kb_status = 'migrated'
+        `);
+        for (const sid of touchedSubskills) {
+          markPendingStmt.run(now, sid);
+        }
+
+        return committed;
+      });
+      return tx();
+    },
+
+    async recordFlashcardReview(
+      input: RecordFlashcardReviewInput
+    ): Promise<{ card: FlashcardRecord; review: CardReviewRecord } | null> {
+      const reviewId = randomUUID();
+      const tx = db.transaction(() => {
+        const existing = db
+          .prepare("SELECT * FROM flashcards WHERE id = ?")
+          .get(input.flashcardId) as RawFlashcardRow | undefined;
+        if (!existing) return null;
+
+        db.prepare(`
+          UPDATE flashcards
+          SET fsrs_state = ?, due_at = ?, stability = ?, difficulty = ?,
+              elapsed_days = ?, scheduled_days = ?, reps = ?, lapses = ?,
+              consecutive_correct = ?, last_review_at = ?, updated_at = ?
+          WHERE id = ?
+        `).run(
+          input.stateAfter,
+          input.dueAt,
+          input.stabilityAfter,
+          input.difficultyAfter,
+          input.elapsedDays,
+          input.scheduledDays,
+          input.reps,
+          input.lapses,
+          input.consecutiveCorrect,
+          input.reviewedAt,
+          input.reviewedAt,
+          input.flashcardId
+        );
+
+        db.prepare(`
+          INSERT INTO card_reviews (
+            id, flashcard_id, rating, elapsed_ms, state_before, state_after,
+            stability_after, difficulty_after, reviewed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          reviewId,
+          input.flashcardId,
+          input.rating,
+          input.elapsedMs ?? null,
+          input.stateBefore,
+          input.stateAfter,
+          input.stabilityAfter,
+          input.difficultyAfter,
+          input.reviewedAt
+        );
+
+        const updatedCard = db
+          .prepare("SELECT * FROM flashcards WHERE id = ?")
+          .get(input.flashcardId) as RawFlashcardRow;
+
+        return {
+          card: mapFlashcardRow(updatedCard),
+          review: {
+            id: reviewId,
+            flashcardId: input.flashcardId,
+            rating: input.rating,
+            elapsedMs: input.elapsedMs ?? null,
+            stateBefore: input.stateBefore,
+            stateAfter: input.stateAfter,
+            stabilityAfter: input.stabilityAfter,
+            difficultyAfter: input.difficultyAfter,
+            reviewedAt: input.reviewedAt,
+          },
+        };
+      });
+      return tx();
+    },
+
+    async listCohortMetrics(topicId?: string): Promise<CohortMetricRecord[]> {
+      const subskills = db
+        .prepare(
+          topicId
+            ? `SELECT s.*, t.title AS topic_title, t.slug AS topic_slug, t.target_level
+               FROM subskills s
+               JOIN topics t ON t.id = s.topic_id
+               WHERE s.topic_id = ?
+               ORDER BY s.sort_order ASC`
+            : `SELECT s.*, t.title AS topic_title, t.slug AS topic_slug, t.target_level
+               FROM subskills s
+               JOIN topics t ON t.id = s.topic_id
+               ORDER BY t.updated_at DESC, s.sort_order ASC`
+        )
+        .all(...(topicId ? [topicId] : [])) as Array<
+        Parameters<typeof mapSubskillRow>[0] & {
+          topic_title: string;
+          topic_slug: string;
+          target_level: number;
+        }
+      >;
+
+      if (subskills.length === 0) return [];
+
+      const activeCardsRows = db
+        .prepare(
+          topicId
+            ? "SELECT * FROM flashcards WHERE topic_id = ? AND status = 'active'"
+            : "SELECT * FROM flashcards WHERE status = 'active'"
+        )
+        .all(...(topicId ? [topicId] : [])) as RawFlashcardRow[];
+
+      const turnRows = db
+        .prepare(
+          topicId
+            ? `SELECT m.subskill_id, COUNT(*) AS cnt
+               FROM messages m
+               JOIN sessions s ON s.id = m.session_id
+               WHERE s.topic_id = ? AND m.subskill_id IS NOT NULL
+               GROUP BY m.subskill_id`
+            : `SELECT m.subskill_id, COUNT(*) AS cnt
+               FROM messages m
+               WHERE m.subskill_id IS NOT NULL
+               GROUP BY m.subskill_id`
+        )
+        .all(...(topicId ? [topicId] : [])) as Array<{
+        subskill_id: string;
+        cnt: number;
+      }>;
+
+      const secRows = db
+        .prepare(`
+          SELECT ks.id AS section_id, ks.subskill_id, ka.slug AS article_slug
+          FROM kb_sections ks
+          JOIN kb_articles ka ON ka.id = ks.article_id
+          WHERE ks.subskill_id IS NOT NULL
+        `)
+        .all() as Array<{
+        section_id: string;
+        subskill_id: string;
+        article_slug: string;
+      }>;
+
+      const cardsBySubskill = new Map<string, FlashcardRecord[]>();
+      for (const row of activeCardsRows) {
+        const list = cardsBySubskill.get(row.subskill_id) ?? [];
+        list.push(mapFlashcardRow(row));
+        cardsBySubskill.set(row.subskill_id, list);
+      }
+
+      const turnsBySubskill = new Map(
+        turnRows.map((r) => [r.subskill_id, Number(r.cnt ?? 0)])
+      );
+      const secBySubskill = new Map(
+        secRows.map((r) => [
+          r.subskill_id,
+          { sectionId: r.section_id, articleSlug: r.article_slug },
+        ])
+      );
+
+      return subskills.map((s) => {
+        const mapped = mapSubskillRow(s);
+        const sec = secBySubskill.get(mapped.id);
+        return {
+          topicId: mapped.topicId,
+          topicTitle: s.topic_title,
+          topicSlug: s.topic_slug,
+          subskillId: mapped.id,
+          subskillTitle: mapped.title,
+          sortOrder: mapped.sortOrder,
+          level: mapped.level,
+          targetLevel: s.target_level,
+          kbStatus: mapped.kbStatus,
+          turnCount: turnsBySubskill.get(mapped.id) ?? 0,
+          articleSlug: sec?.articleSlug ?? null,
+          sectionId: sec?.sectionId ?? null,
+          activeCards: cardsBySubskill.get(mapped.id) ?? [],
+        };
+      });
+    },
+
     async upsertKbArticle(
       input: UpsertKbArticleInput
     ): Promise<KbArticleRecord> {
@@ -682,6 +1540,76 @@ export function createSqliteDataStore(
         overviewMarkdown: overview,
         updatedAt: now,
       };
+    },
+
+    async listKbArticleSummaries(): Promise<KbArticleSummaryRecord[]> {
+      const rows = db
+        .prepare(`
+          SELECT
+            a.*,
+            (SELECT COUNT(*) FROM kb_sections ks WHERE ks.article_id = a.id) AS section_count,
+            (SELECT COUNT(*) FROM subskills s WHERE s.topic_id = a.topic_id AND s.kb_status = 'migrated') AS migrated_subskill_count,
+            (SELECT COUNT(*) FROM subskills s WHERE s.topic_id = a.topic_id) AS total_subskill_count
+          FROM kb_articles a
+          ORDER BY a.updated_at DESC
+        `)
+        .all() as Array<
+        Parameters<typeof mapKbArticleRow>[0] & {
+          section_count: number;
+          migrated_subskill_count: number;
+          total_subskill_count: number;
+        }
+      >;
+
+      return rows.map((r) => ({
+        ...mapKbArticleRow(r),
+        sectionCount: Number(r.section_count ?? 0),
+        migratedSubskillCount: Number(r.migrated_subskill_count ?? 0),
+        totalSubskillCount: Number(r.total_subskill_count ?? 0),
+      }));
+    },
+
+    async getKbArticleBySlug(
+      slug: string
+    ): Promise<{ article: KbArticleRecord; sections: KbSectionRecord[] } | null> {
+      const row = db
+        .prepare("SELECT * FROM kb_articles WHERE slug = ?")
+        .get(slug) as Parameters<typeof mapKbArticleRow>[0] | undefined;
+      if (!row) return null;
+      const secRows = db
+        .prepare(
+          "SELECT * FROM kb_sections WHERE article_id = ? ORDER BY sort_order ASC, updated_at ASC"
+        )
+        .all(row.id) as Array<Parameters<typeof mapKbSectionRow>[0]>;
+      return {
+        article: mapKbArticleRow(row),
+        sections: secRows.map(mapKbSectionRow),
+      };
+    },
+
+    async getKbArticleByTopicId(
+      topicId: string
+    ): Promise<{ article: KbArticleRecord; sections: KbSectionRecord[] } | null> {
+      const row = db
+        .prepare("SELECT * FROM kb_articles WHERE topic_id = ?")
+        .get(topicId) as Parameters<typeof mapKbArticleRow>[0] | undefined;
+      if (!row) return null;
+      const secRows = db
+        .prepare(
+          "SELECT * FROM kb_sections WHERE article_id = ? ORDER BY sort_order ASC, updated_at ASC"
+        )
+        .all(row.id) as Array<Parameters<typeof mapKbSectionRow>[0]>;
+      return {
+        article: mapKbArticleRow(row),
+        sections: secRows.map(mapKbSectionRow),
+      };
+    },
+
+    async getKbSectionById(sectionId: string): Promise<KbSectionRecord | null> {
+      const row = db
+        .prepare("SELECT * FROM kb_sections WHERE id = ?")
+        .get(sectionId) as Parameters<typeof mapKbSectionRow>[0] | undefined;
+      return row ? mapKbSectionRow(row) : null;
     },
 
     async upsertKbSection(
@@ -815,6 +1743,42 @@ export function createSqliteDataStore(
         .prepare("DELETE FROM kb_sections WHERE id = ?")
         .run(sectionId);
       return res.changes > 0;
+    },
+
+    async listKbRevisionsByArticle(
+      articleId: string
+    ): Promise<KbRevisionWithSectionRecord[]> {
+      const rows = db
+        .prepare(`
+          SELECT r.*, s.title AS section_title
+          FROM kb_revisions r
+          JOIN kb_sections s ON s.id = r.section_id
+          WHERE s.article_id = ?
+          ORDER BY r.created_at DESC
+          LIMIT 100
+        `)
+        .all(articleId) as Array<{
+        id: string;
+        section_id: string;
+        section_title: string;
+        trigger_type: KbRevisionTrigger;
+        change_summary: string;
+        snapshot_title: string;
+        snapshot_body_markdown: string;
+        snapshot_pitfalls_markdown: string;
+        created_at: string;
+      }>;
+      return rows.map((r) => ({
+        id: r.id,
+        sectionId: r.section_id,
+        sectionTitle: r.section_title,
+        triggerType: r.trigger_type,
+        changeSummary: r.change_summary,
+        snapshotTitle: r.snapshot_title,
+        snapshotBodyMarkdown: r.snapshot_body_markdown,
+        snapshotPitfallsMarkdown: r.snapshot_pitfalls_markdown,
+        createdAt: r.created_at,
+      }));
     },
 
     async restoreKbRevision(
@@ -993,7 +1957,7 @@ export function createSqliteDataStore(
         rank_score: number;
       }>;
 
-      return ftsRows.map((row) => ({
+      const sectionHits: KbSearchHit[] = ftsRows.map((row) => ({
         docKind: "section",
         articleId: row.article_id,
         articleSlug: row.article_slug,
@@ -1003,6 +1967,40 @@ export function createSqliteDataStore(
         snippet: buildSnippet(row.body_markdown),
         score: Number(row.rank_score ?? 1),
       }));
+
+      // Include overview / article-title matches for full parity with DSQL search
+      const seenArticleIds = new Set(
+        sectionHits.map((h) => `${h.docKind}:${h.articleId}`)
+      );
+      const overviewCandidates = db
+        .prepare(
+          "SELECT id, slug, title, overview_markdown FROM kb_articles ORDER BY updated_at DESC LIMIT 50"
+        )
+        .all() as Array<{
+        id: string;
+        slug: string;
+        title: string;
+        overview_markdown: string;
+      }>;
+      const overviewHits: KbSearchHit[] = [];
+      for (const art of overviewCandidates) {
+        if (seenArticleIds.has(`overview:${art.id}`)) continue;
+        const haystack = `${art.title} ${art.overview_markdown}`.toLowerCase();
+        if (matchTerms.some((term) => haystack.includes(term.toLowerCase()))) {
+          overviewHits.push({
+            docKind: "overview",
+            articleId: art.id,
+            articleSlug: art.slug,
+            articleTitle: art.title,
+            sectionId: null,
+            sectionTitle: null,
+            snippet: buildSnippet(art.overview_markdown || art.title),
+            score: 0.75,
+          });
+        }
+      }
+
+      return [...sectionHits, ...overviewHits].slice(0, limit);
     },
 
     async exportSnapshot(): Promise<SkillingSnapshot> {

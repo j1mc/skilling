@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Tool } from "@aws-sdk/client-bedrock-runtime";
 import { z } from "zod";
 import { TutorPhaseSchema } from "../../shared/contracts.js";
@@ -416,14 +417,15 @@ export function validateSocraticToolCall(
       return { ok: false, error: parsed.error.message };
     }
     const nextKnown: Array<{ id: string; title: string }> = [];
+    const nextIdByTitle = new Map<string, string>();
     const normalizedSubskills = parsed.data.subskills.map((item) => {
       if (item.id && !knownIds.has(item.id) && knownIds.size > 0) {
         return null;
       }
-      const resolvedId = item.id ?? idByTitle.get(item.title.toLowerCase());
-      if (resolvedId) {
-        nextKnown.push({ id: resolvedId, title: item.title });
-      }
+      const resolvedId =
+        item.id ?? idByTitle.get(item.title.toLowerCase()) ?? randomUUID();
+      nextKnown.push({ id: resolvedId, title: item.title });
+      nextIdByTitle.set(item.title.toLowerCase(), resolvedId);
       return {
         id: resolvedId,
         title: item.title,
@@ -438,16 +440,16 @@ export function validateSocraticToolCall(
     }
 
     const validSubskills = normalizedSubskills as Array<{
-      id?: string;
+      id: string;
       title: string;
       level: number;
     }>;
 
     let currentSubskillId: string | undefined;
     if (parsed.data.currentSubskillTitle) {
-      currentSubskillId = idByTitle.get(
-        parsed.data.currentSubskillTitle.toLowerCase()
-      );
+      currentSubskillId =
+        nextIdByTitle.get(parsed.data.currentSubskillTitle.toLowerCase()) ??
+        idByTitle.get(parsed.data.currentSubskillTitle.toLowerCase());
     }
 
     return {

@@ -152,6 +152,17 @@ export interface ProviderAdapter {
   ping(config: ResolvedLLMConfig): Promise<{ model: string }>;
 }
 
+export interface QuickAnswerInput {
+  prompt: string;
+  configOverride?: ResolvedLLMConfig;
+  signal?: AbortSignal;
+}
+
+export interface QuickAnswerResult {
+  answerMarkdown: string;
+  suggestedTitle: string;
+}
+
 export interface LLMService {
   streamSocraticTurn(input: SocraticTurnInput): AsyncIterable<SocraticStreamEvent>;
   extractFlashcardsFromSession(
@@ -160,5 +171,6 @@ export interface LLMService {
   synthesizeSubskillSection(
     input: KnowledgeSynthesisInput
   ): Promise<SynthesisResult>;
+  answerQuickQuestion?(input: QuickAnswerInput): Promise<QuickAnswerResult>;
   testConnection(config: ResolvedLLMConfig): Promise<TestLLMResult>;
 }

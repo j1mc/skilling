@@ -25,6 +25,15 @@ export interface TopicRecord {
   updatedAt: string;
 }
 
+export interface UpdateTopicRecordInput {
+  title?: string;
+  description?: string;
+  targetLevel?: 4 | 5;
+  tutorPhase?: TutorPhase;
+  currentSubskillId?: string | null;
+  difficultyBias?: number;
+}
+
 export interface SubskillRecord {
   id: string;
   topicId: string;
@@ -49,6 +58,13 @@ export interface UpsertSubskillInput {
   kbStatus?: SubskillKbStatus;
 }
 
+export interface ApplySubskillCheckInput {
+  subskillId: string;
+  passed: boolean;
+  checkType: "unprompted_recall" | "guided" | "adversarial" | "interleaved";
+  newLevel: number;
+}
+
 export interface SessionRecord {
   id: string;
   topicId: string;
@@ -58,6 +74,14 @@ export interface SessionRecord {
   summaryMarkdown: string | null;
   startedAt: string;
   closedAt: string | null;
+}
+
+export interface UpdateSessionRecordInput {
+  status?: SessionStatus;
+  focusSubskillId?: string | null;
+  lastExtractedMessageId?: string | null;
+  summaryMarkdown?: string | null;
+  closedAt?: string | null;
 }
 
 export interface MessageRecord {
@@ -93,6 +117,14 @@ export interface MisconceptionRecord {
   resolvedAt: string | null;
 }
 
+export interface UpsertMisconceptionInput {
+  topicId: string;
+  subskillId: string;
+  sessionId: string;
+  description: string;
+  resolved?: boolean;
+}
+
 export interface FlashcardRecord {
   id: string;
   topicId: string;
@@ -116,6 +148,14 @@ export interface FlashcardRecord {
   updatedAt: string;
 }
 
+export interface FlashcardWithContextRecord extends FlashcardRecord {
+  topicTitle: string;
+  topicSlug: string;
+  subskillTitle: string;
+  subskillLevel: number;
+  subskillKbStatus: SubskillKbStatus;
+}
+
 export interface CreateFlashcardInput {
   id?: string;
   topicId: string;
@@ -126,6 +166,49 @@ export interface CreateFlashcardInput {
   back: string;
   status?: CardStatus;
   dueAt?: string;
+}
+
+export interface UpdateFlashcardInput {
+  subskillId?: string;
+  cardType?: CardType;
+  front?: string;
+  back?: string;
+  status?: CardStatus;
+}
+
+export interface ListFlashcardsFilter {
+  topicId?: string;
+  subskillId?: string;
+  status?: CardStatus | "all";
+  fsrsState?: FsrsState;
+  dueBeforeIso?: string;
+  query?: string;
+  limit?: number;
+}
+
+export interface CommitSessionCardInput {
+  id?: string;
+  subskillId: string;
+  cardType: CardType;
+  front: string;
+  back: string;
+}
+
+export interface RecordFlashcardReviewInput {
+  flashcardId: string;
+  rating: 1 | 2 | 3 | 4;
+  elapsedMs?: number | null;
+  stateBefore: FsrsState;
+  stateAfter: FsrsState;
+  dueAt: string;
+  stabilityAfter: number;
+  difficultyAfter: number;
+  elapsedDays: number;
+  scheduledDays: number;
+  reps: number;
+  lapses: number;
+  consecutiveCorrect: number;
+  reviewedAt: string;
 }
 
 export interface CardReviewRecord {
@@ -140,6 +223,22 @@ export interface CardReviewRecord {
   reviewedAt: string;
 }
 
+export interface CohortMetricRecord {
+  topicId: string;
+  topicTitle: string;
+  topicSlug: string;
+  subskillId: string;
+  subskillTitle: string;
+  sortOrder: number;
+  level: number;
+  targetLevel: number;
+  kbStatus: SubskillKbStatus;
+  turnCount: number;
+  articleSlug: string | null;
+  sectionId: string | null;
+  activeCards: FlashcardRecord[];
+}
+
 export interface KbArticleRecord {
   id: string;
   topicId: string;
@@ -147,6 +246,12 @@ export interface KbArticleRecord {
   title: string;
   overviewMarkdown: string;
   updatedAt: string;
+}
+
+export interface KbArticleSummaryRecord extends KbArticleRecord {
+  sectionCount: number;
+  migratedSubskillCount: number;
+  totalSubskillCount: number;
 }
 
 export interface UpsertKbArticleInput {
@@ -197,6 +302,10 @@ export interface KbRevisionRecord {
   snapshotBodyMarkdown: string;
   snapshotPitfallsMarkdown: string;
   createdAt: string;
+}
+
+export interface KbRevisionWithSectionRecord extends KbRevisionRecord {
+  sectionTitle: string;
 }
 
 export interface KbSearchHit {
@@ -254,7 +363,13 @@ export interface DataStore {
   getWorkspaceOverviewCounts(nowIso: string): Promise<WorkspaceOverviewCounts>;
   listTopics(limit?: number): Promise<TopicSummary[]>;
   getTopicById(id: string): Promise<TopicSummary | null>;
+  getTopicRecordById(id: string): Promise<TopicRecord | null>;
+  getTopicRecordBySlug(slug: string): Promise<TopicRecord | null>;
   createTopic(input: CreateTopicInput): Promise<TopicSummary>;
+  updateTopic(
+    topicId: string,
+    patch: UpdateTopicRecordInput
+  ): Promise<TopicRecord | null>;
   deleteTopic(topicId: string): Promise<boolean>;
 
   upsertSubskills(
@@ -262,22 +377,75 @@ export interface DataStore {
     subskills: UpsertSubskillInput[]
   ): Promise<SubskillRecord[]>;
   listSubskillsByTopic(topicId: string): Promise<SubskillRecord[]>;
+  getSubskillById(subskillId: string): Promise<SubskillRecord | null>;
+  applySubskillCheck(
+    input: ApplySubskillCheckInput
+  ): Promise<SubskillRecord | null>;
+  updateSubskillKbStatus(
+    subskillId: string,
+    kbStatus: SubskillKbStatus
+  ): Promise<void>;
   deleteSubskill(subskillId: string): Promise<boolean>;
+
+  upsertMisconception(
+    input: UpsertMisconceptionInput
+  ): Promise<MisconceptionRecord>;
+  listMisconceptionsByTopic(topicId: string): Promise<MisconceptionRecord[]>;
 
   createSession(
     topicId: string,
     focusSubskillId?: string | null
   ): Promise<SessionRecord>;
   getSessionById(sessionId: string): Promise<SessionRecord | null>;
+  listSessionsByTopic(topicId: string): Promise<SessionRecord[]>;
+  updateSession(
+    sessionId: string,
+    patch: UpdateSessionRecordInput
+  ): Promise<SessionRecord | null>;
+  getOrCreateBookkeepingSession(topicId: string): Promise<SessionRecord>;
   appendMessage(input: AppendMessageInput): Promise<MessageRecord>;
   listMessagesBySession(sessionId: string): Promise<MessageRecord[]>;
+  listMessagesByTopic(
+    topicId: string,
+    limit?: number
+  ): Promise<MessageRecord[]>;
 
   createFlashcards(cards: CreateFlashcardInput[]): Promise<FlashcardRecord[]>;
+  listFlashcards(
+    filter?: ListFlashcardsFilter
+  ): Promise<FlashcardWithContextRecord[]>;
+  getFlashcardById(
+    cardId: string
+  ): Promise<FlashcardWithContextRecord | null>;
+  updateFlashcard(
+    cardId: string,
+    patch: UpdateFlashcardInput
+  ): Promise<FlashcardRecord | null>;
+  activateSessionDraftCards(
+    sessionId: string,
+    topicId: string,
+    cards: CommitSessionCardInput[]
+  ): Promise<FlashcardRecord[]>;
+  recordFlashcardReview(
+    input: RecordFlashcardReviewInput
+  ): Promise<{ card: FlashcardRecord; review: CardReviewRecord } | null>;
   deleteFlashcard(cardId: string): Promise<boolean>;
+  listCohortMetrics(topicId?: string): Promise<CohortMetricRecord[]>;
 
   upsertKbArticle(input: UpsertKbArticleInput): Promise<KbArticleRecord>;
+  listKbArticleSummaries(): Promise<KbArticleSummaryRecord[]>;
+  getKbArticleBySlug(
+    slug: string
+  ): Promise<{ article: KbArticleRecord; sections: KbSectionRecord[] } | null>;
+  getKbArticleByTopicId(
+    topicId: string
+  ): Promise<{ article: KbArticleRecord; sections: KbSectionRecord[] } | null>;
+  getKbSectionById(sectionId: string): Promise<KbSectionRecord | null>;
   upsertKbSection(input: UpsertKbSectionInput): Promise<KbSectionRecord>;
   deleteKbSection(sectionId: string): Promise<boolean>;
+  listKbRevisionsByArticle(
+    articleId: string
+  ): Promise<KbRevisionWithSectionRecord[]>;
   restoreKbRevision(
     sectionId: string,
     revisionId: string

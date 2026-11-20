@@ -18,6 +18,7 @@ import { openaiCompatibleProvider } from "./providers/openaiCompatibleProvider.j
 import {
   buildDynamicSocraticContext,
   SOCRATIC_STATIC_SYSTEM_PROMPT,
+  validateSocraticToolCall,
 } from "./socraticPrompt.js";
 import type {
   CandidateFlashcard,
@@ -26,6 +27,8 @@ import type {
   LLMService,
   LLMTaskKind,
   ProviderAdapter,
+  QuickAnswerInput,
+  QuickAnswerResult,
   ResolvedLLMConfig,
   SocraticStreamEvent,
   SocraticTurnInput,
@@ -198,6 +201,22 @@ const SynthesisResultSchema = z.object({
   changeSummary: z.string().min(1),
 });
 
+const QuickAnswerResultSchema = z.object({
+  answerMarkdown: z.string().min(1),
+  suggestedTitle: z.string().min(1),
+});
+
+const PATCH_OPEN_TAG = "<skilling_patch>";
+const PATCH_CLOSE_TAG = "</skilling_patch>";
+
+const EXTERNAL_TOOL_SYNC_SUFFIX = [
+  "",
+  "### External State Sync Envelope",
+  `When you need to call set_skill_map, record_subskill_check, log_misconception, or set_tutor_phase without native tool calls, emit one or more single-line blocks at the VERY START of your response formatted strictly as:`,
+  `${PATCH_OPEN_TAG}{"tool":"<tool_name>","input":{...}}${PATCH_CLOSE_TAG}`,
+  "Follow immediately with your learner-facing reply (no blank preamble before the tag).",
+].join("\n");
+
 export interface LLMServiceOptions {
   env?: NodeJS.ProcessEnv;
   ttfbTimeoutMs?: number;
@@ -212,7 +231,7 @@ async function* streamExternalSocraticTurn(
   signal: AbortSignal
 ): AsyncIterable<SocraticStreamEvent> {
   const adapter = PROVIDERS[config.provider];
-  const systemPrompt = `${SOCRATIC_STATIC_SYSTEM_PROMPT}\n\n${buildDynamicSocraticContext(input)}`;
+  const systemPrompt = `${SOCRATIC_STATIC_SYSTEM_PROMPT}\n${EXTERNAL_TOOL_SYNC_SUFFIX}\n\n${buildDynamicSocraticContext(input)}`;
   const messages: Array<{ role: "user" | "assistant"; content: string }> = [
     ...input.history.filter(
       (m): m is { role: "user" | "assistant"; content: string } =>
@@ -221,7 +240,14 @@ async function* streamExternalSocraticTurn(
     { role: "user", content: input.userMessage },
   ];
 
+  let knownSubskills = input.subskills.map((s) => ({
+    id: s.id,
+    title: s.title,
+  }));
+  let pending = "";
+  let inPatchZone = true;
   let fullText = "";
+
   for await (const delta of adapter.streamText(config, {
     systemPrompt,
     messages,
@@ -229,9 +255,74 @@ async function* streamExternalSocraticTurn(
     signal,
     task: "socratic",
   })) {
-    fullText += delta;
-    yield { type: "text_delta", delta };
+    if (!inPatchZone) {
+      fullText += delta;
+      yield { type: "text_delta", delta };
+      continue;
+    }
+
+    pending += delta;
+    while (inPatchZone) {
+      const trimmedLeading = pending.replace(/^\s+/, "");
+      if (!trimmedLeading) {
+        pending = "";
+        break;
+      }
+      if (trimmedLeading.startsWith(PATCH_OPEN_TAG)) {
+        const closeIdx = trimmedLeading.indexOf(PATCH_CLOSE_TAG);
+        if (closeIdx === -1) {
+          pending = trimmedLeading;
+          break;
+        }
+        const rawJson = trimmedLeading
+          .slice(PATCH_OPEN_TAG.length, closeIdx)
+          .trim();
+        pending = trimmedLeading.slice(closeIdx + PATCH_CLOSE_TAG.length);
+        try {
+          const parsed = JSON.parse(rawJson) as {
+            tool?: string;
+            input?: unknown;
+          };
+          if (typeof parsed.tool === "string") {
+            const validation = validateSocraticToolCall(
+              parsed.tool,
+              parsed.input,
+              knownSubskills
+            );
+            if (validation.ok) {
+              if (validation.knownSubskills) {
+                knownSubskills = validation.knownSubskills;
+              }
+              yield validation.statePatch;
+            }
+          }
+        } catch {
+          // Ignore malformed patch tag and continue streaming prose cleanly
+        }
+        continue;
+      }
+
+      if (PATCH_OPEN_TAG.startsWith(trimmedLeading)) {
+        pending = trimmedLeading;
+        break;
+      }
+
+      // First non-tag prose reached; flush immediately and stream remainder directly
+      inPatchZone = false;
+      const prose = pending.replace(/^\s+/, "");
+      pending = "";
+      if (prose) {
+        fullText += prose;
+        yield { type: "text_delta", delta: prose };
+      }
+    }
   }
+
+  if (pending.trim()) {
+    fullText += pending;
+    yield { type: "text_delta", delta: pending };
+  }
+
   yield { type: "done", fullText };
 }
 
@@ -518,6 +609,72 @@ export function createLLMService(
             task: "synthesis",
           },
           SynthesisResultSchema
+        );
+        recordModelSuccess(cfg);
+        return res;
+      };
+
+      try {
+        return await execute(firstConfig);
+      } catch (err) {
+        if (input.signal?.aborted || !isTransientFailoverError(err)) {
+          throw err;
+        }
+        recordModelTransientFailure(
+          firstConfig,
+          circuitFailureThreshold,
+          circuitOpenMs
+        );
+        if (!fallbackConfig) throw err;
+        return await execute(fallbackConfig);
+      }
+    },
+
+    async answerQuickQuestion(
+      input: QuickAnswerInput
+    ): Promise<QuickAnswerResult> {
+      await assertSpendCircuitClosed(env);
+
+      const primaryConfig =
+        input.configOverride ?? (await resolveConfig("socratic"));
+      const circuitTripped =
+        !input.configOverride &&
+        Boolean(primaryConfig.fallbackConfig) &&
+        isModelCircuitOpen(primaryConfig);
+      const firstConfig =
+        circuitTripped && primaryConfig.fallbackConfig
+          ? primaryConfig.fallbackConfig
+          : primaryConfig;
+      const fallbackConfig =
+        !circuitTripped && !input.configOverride
+          ? primaryConfig.fallbackConfig
+          : undefined;
+
+      const systemPrompt = [
+        "The user asked a concise one-off technical/learning question (not a Socratic course yet).",
+        "Give a crisp, accurate Markdown answer and suggest a concise Socratic course title (2-6 words) if they later want to turn it into a guided topic.",
+        'Return JSON: {"answerMarkdown":"...","suggestedTitle":"..."}',
+      ].join("\n");
+
+      const signal = input.signal
+        ? AbortSignal.any([
+            input.signal,
+            AbortSignal.timeout(maxTurnDurationMs),
+          ])
+        : AbortSignal.timeout(maxTurnDurationMs);
+
+      const execute = async (cfg: ResolvedLLMConfig) => {
+        const adapter = PROVIDERS[cfg.provider];
+        const res = await adapter.generateJson(
+          cfg,
+          {
+            systemPrompt,
+            messages: [{ role: "user", content: input.prompt }],
+            maxTokens: 1536,
+            signal,
+            task: "socratic",
+          },
+          QuickAnswerResultSchema
         );
         recordModelSuccess(cfg);
         return res;

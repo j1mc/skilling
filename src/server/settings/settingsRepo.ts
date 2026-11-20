@@ -39,6 +39,7 @@ const SETTING_KEYS = {
   fallbackModel: "llm_fallback_model",
   openaiBaseUrl: "openai_base_url",
   retentionPreset: "retention_preset",
+  autoCommitCards: "auto_commit_cards",
   themeSlug: "theme_slug",
   colorMode: "color_mode",
   geminiApiKey: "api_key_gemini",
@@ -255,6 +256,10 @@ function resolveRetentionPreset(map: Map<string, string>): RetentionPreset {
   return parsed.success ? parsed.data : "standard";
 }
 
+function resolveAutoCommitCards(map: Map<string, string>): boolean {
+  return map.get(SETTING_KEYS.autoCommitCards) === "true";
+}
+
 function resolveColorMode(map: Map<string, string>): ColorMode {
   const parsed = ColorModeSchema.safeParse(map.get(SETTING_KEYS.colorMode));
   return parsed.success ? parsed.data : "system";
@@ -333,6 +338,7 @@ function buildPublicSettingsFromMap(
     openaiBaseUrl,
     allowedOpenaiBaseUrls,
     retentionPreset: resolveRetentionPreset(map),
+    autoCommitCards: resolveAutoCommitCards(map),
     themeSlug: resolveThemeSlug(map),
     colorMode: resolveColorMode(map),
     keys: {
@@ -410,6 +416,12 @@ function buildSettingsUpdates(
     updates.push({
       key: SETTING_KEYS.retentionPreset,
       value: input.retentionPreset,
+    });
+  }
+  if (input.autoCommitCards !== undefined) {
+    updates.push({
+      key: SETTING_KEYS.autoCommitCards,
+      value: input.autoCommitCards ? "true" : "false",
     });
   }
   if (input.themeSlug !== undefined) {

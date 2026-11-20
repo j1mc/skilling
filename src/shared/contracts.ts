@@ -95,6 +95,7 @@ export const PublicSettingsSchema = z.object({
   openaiBaseUrl: z.string(),
   allowedOpenaiBaseUrls: z.array(z.string()),
   retentionPreset: RetentionPresetSchema,
+  autoCommitCards: z.boolean().default(false),
   themeSlug: z.string(),
   colorMode: ColorModeSchema,
   keys: z.object({
@@ -116,6 +117,7 @@ export const UpdateSettingsInputSchema = z.object({
   fallbackModel: z.string().trim().max(200).nullable().optional(),
   openaiBaseUrl: z.string().trim().max(500).optional(),
   retentionPreset: RetentionPresetSchema.optional(),
+  autoCommitCards: z.boolean().optional(),
   themeSlug: z.string().trim().min(1).max(64).optional(),
   colorMode: ColorModeSchema.optional(),
   apiKeys: z
@@ -149,8 +151,19 @@ export const CreateTopicInputSchema = z.object({
   title: z.string().trim().min(1, "Topic title is required").max(200),
   description: z.string().trim().max(2000).optional().default(""),
   targetLevel: z.union([z.literal(4), z.literal(5)]).optional().default(4),
+  tutorPhase: TutorPhaseSchema.optional(),
 });
 export type CreateTopicInput = z.input<typeof CreateTopicInputSchema>;
+
+export const UpdateTopicInputSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  description: z.string().trim().max(2000).optional(),
+  targetLevel: z.union([z.literal(4), z.literal(5)]).optional(),
+  tutorPhase: TutorPhaseSchema.optional(),
+  currentSubskillId: z.string().min(1).nullable().optional(),
+  difficultyBias: z.number().int().min(-3).max(3).optional(),
+});
+export type UpdateTopicInput = z.infer<typeof UpdateTopicInputSchema>;
 
 export const TopicSummarySchema = z.object({
   id: z.string(),
@@ -167,6 +180,99 @@ export const TopicSummarySchema = z.object({
 });
 export type TopicSummary = z.infer<typeof TopicSummarySchema>;
 
+export const TopicDtoSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  title: z.string(),
+  description: z.string(),
+  targetLevel: z.union([z.literal(4), z.literal(5)]),
+  tutorPhase: TutorPhaseSchema,
+  currentSubskillId: z.string().nullable(),
+  difficultyBias: z.number(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type TopicDto = z.infer<typeof TopicDtoSchema>;
+
+export const SubskillDtoSchema = z.object({
+  id: z.string(),
+  topicId: z.string(),
+  parentSubskillId: z.string().nullable(),
+  sortOrder: z.number(),
+  title: z.string(),
+  level: z.number(),
+  independentChecks: z.number(),
+  unpromptedRecallPassed: z.boolean(),
+  kbStatus: SubskillKbStatusSchema,
+  updatedAt: z.string(),
+});
+export type SubskillDto = z.infer<typeof SubskillDtoSchema>;
+
+export const MisconceptionDtoSchema = z.object({
+  id: z.string(),
+  topicId: z.string(),
+  subskillId: z.string(),
+  sessionId: z.string(),
+  description: z.string(),
+  resolved: z.boolean(),
+  createdAt: z.string(),
+  resolvedAt: z.string().nullable(),
+});
+export type MisconceptionDto = z.infer<typeof MisconceptionDtoSchema>;
+
+export const SessionDtoSchema = z.object({
+  id: z.string(),
+  topicId: z.string(),
+  status: SessionStatusSchema,
+  focusSubskillId: z.string().nullable(),
+  lastExtractedMessageId: z.string().nullable(),
+  summaryMarkdown: z.string().nullable(),
+  startedAt: z.string(),
+  closedAt: z.string().nullable(),
+});
+export type SessionDto = z.infer<typeof SessionDtoSchema>;
+
+export const MessageDtoSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  seq: z.number(),
+  role: z.enum(["user", "assistant", "system"]),
+  content: z.string(),
+  subskillId: z.string().nullable(),
+  tutorPhase: TutorPhaseSchema.nullable(),
+  metadataJson: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type MessageDto = z.infer<typeof MessageDtoSchema>;
+
+export const TopicDetailSchema = z.object({
+  topic: TopicDtoSchema,
+  subskills: z.array(SubskillDtoSchema),
+  misconceptions: z.array(MisconceptionDtoSchema),
+  sessions: z.array(SessionDtoSchema),
+  activeSession: SessionDtoSchema.nullable(),
+  messages: z.array(MessageDtoSchema),
+  kbArticleSlug: z.string().nullable(),
+});
+export type TopicDetail = z.infer<typeof TopicDetailSchema>;
+
+export const LearnIntakeInputSchema = z.object({
+  prompt: z.string().trim().min(1, "Enter a learning goal or question").max(4000),
+  targetLevel: z.union([z.literal(4), z.literal(5)]).optional().default(4),
+  forceCourse: z.boolean().optional().default(false),
+});
+export type LearnIntakeInput = z.input<typeof LearnIntakeInputSchema>;
+
+export const LearnIntakeResultSchema = z.object({
+  mode: z.enum(["quick_answer", "topic_created"]),
+  answerMarkdown: z.string().optional(),
+  suggestedTitle: z.string().optional(),
+  topic: TopicSummarySchema.optional(),
+  session: SessionDtoSchema.optional(),
+  initialUserPrompt: z.string().optional(),
+});
+export type LearnIntakeResult = z.infer<typeof LearnIntakeResultSchema>;
+
 export const WorkspaceOverviewSchema = z.object({
   topicsCount: z.number(),
   activeTopicsCount: z.number(),
@@ -180,3 +286,235 @@ export const WorkspaceOverviewSchema = z.object({
   activeModel: z.string(),
 });
 export type WorkspaceOverview = z.infer<typeof WorkspaceOverviewSchema>;
+
+export const IntervalPreviewSchema = z.object({
+  label: z.string(),
+  scheduledDays: z.number(),
+  graduatesCohort: z.boolean(),
+});
+export type IntervalPreview = z.infer<typeof IntervalPreviewSchema>;
+
+export const FlashcardDtoSchema = z.object({
+  id: z.string(),
+  topicId: z.string(),
+  topicTitle: z.string(),
+  topicSlug: z.string(),
+  subskillId: z.string(),
+  subskillTitle: z.string(),
+  subskillLevel: z.number(),
+  subskillKbStatus: SubskillKbStatusSchema,
+  sourceSessionId: z.string(),
+  cardType: CardTypeSchema,
+  front: z.string(),
+  back: z.string(),
+  status: CardStatusSchema,
+  fsrsState: FsrsStateSchema,
+  dueAt: z.string(),
+  stability: z.number(),
+  difficulty: z.number(),
+  elapsedDays: z.number(),
+  scheduledDays: z.number(),
+  reps: z.number(),
+  lapses: z.number(),
+  consecutiveCorrect: z.number(),
+  lastReviewAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  meetsThreshold: z.boolean(),
+  intervalPreviews: z
+    .object({
+      "1": IntervalPreviewSchema,
+      "2": IntervalPreviewSchema,
+      "3": IntervalPreviewSchema,
+      "4": IntervalPreviewSchema,
+    })
+    .optional(),
+});
+export type FlashcardDto = z.infer<typeof FlashcardDtoSchema>;
+
+export const CloseSessionInputSchema = z.object({
+  autoCommit: z.boolean().optional(),
+});
+export type CloseSessionInput = z.infer<typeof CloseSessionInputSchema>;
+
+export const CloseSessionResultSchema = z.object({
+  session: SessionDtoSchema,
+  draftCards: z.array(FlashcardDtoSchema),
+  committedCards: z.array(FlashcardDtoSchema),
+  summary: z.object({
+    turnsAnalyzed: z.number(),
+    subskillCount: z.number(),
+    openMisconceptionsCount: z.number(),
+    skippedEarlyExit: z.boolean(),
+  }),
+  autoCommitted: z.boolean(),
+});
+export type CloseSessionResult = z.infer<typeof CloseSessionResultSchema>;
+
+export const CommitSessionCardsInputSchema = z.object({
+  cards: z.array(
+    z.object({
+      id: z.string().min(1).optional(),
+      subskillId: z.string().min(1),
+      cardType: CardTypeSchema,
+      front: z.string().trim().min(1, "Card front is required").max(8000),
+      back: z.string().trim().min(1, "Card back is required").max(16000),
+    })
+  ),
+});
+export type CommitSessionCardsInput = z.infer<typeof CommitSessionCardsInputSchema>;
+
+export const CreateManualCardInputSchema = z.object({
+  topicId: z.string().min(1),
+  subskillId: z.string().min(1),
+  cardType: CardTypeSchema,
+  front: z.string().trim().min(1, "Card front is required").max(8000),
+  back: z.string().trim().min(1, "Card back is required").max(16000),
+  status: z.enum(["active", "draft"]).optional().default("active"),
+});
+export type CreateManualCardInput = z.input<typeof CreateManualCardInputSchema>;
+
+export const UpdateCardInputSchema = z.object({
+  subskillId: z.string().min(1).optional(),
+  cardType: CardTypeSchema.optional(),
+  front: z.string().trim().min(1).max(8000).optional(),
+  back: z.string().trim().min(1).max(16000).optional(),
+  status: CardStatusSchema.optional(),
+});
+export type UpdateCardInput = z.infer<typeof UpdateCardInputSchema>;
+
+export const ReviewCardInputSchema = z.object({
+  rating: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  elapsedMs: z.number().int().min(0).max(3_600_000).optional(),
+});
+export type ReviewCardInput = z.infer<typeof ReviewCardInputSchema>;
+
+export const CohortSummarySchema = z.object({
+  topicId: z.string(),
+  topicTitle: z.string(),
+  topicSlug: z.string(),
+  subskillId: z.string(),
+  subskillTitle: z.string(),
+  sortOrder: z.number(),
+  level: z.number(),
+  targetLevel: z.number(),
+  kbStatus: SubskillKbStatusSchema,
+  totalActiveCards: z.number(),
+  passedCards: z.number(),
+  turnCount: z.number(),
+  canSynthesizeNow: z.boolean(),
+  articleSlug: z.string().nullable(),
+  sectionId: z.string().nullable(),
+});
+export type CohortSummary = z.infer<typeof CohortSummarySchema>;
+
+export const ReviewCardResultSchema = z.object({
+  card: FlashcardDtoSchema,
+  cohort: CohortSummarySchema.nullable(),
+  graduatedSection: z
+    .object({
+      articleSlug: z.string(),
+      articleTitle: z.string(),
+      sectionId: z.string(),
+      sectionTitle: z.string(),
+    })
+    .nullable(),
+  graduationError: z.string().nullable(),
+});
+export type ReviewCardResult = z.infer<typeof ReviewCardResultSchema>;
+
+export const KbArticleSummarySchema = z.object({
+  id: z.string(),
+  topicId: z.string(),
+  slug: z.string(),
+  title: z.string(),
+  overviewMarkdown: z.string(),
+  sectionCount: z.number(),
+  migratedSubskillCount: z.number(),
+  totalSubskillCount: z.number(),
+  updatedAt: z.string(),
+});
+export type KbArticleSummary = z.infer<typeof KbArticleSummarySchema>;
+
+export const KbSectionDtoSchema = z.object({
+  id: z.string(),
+  articleId: z.string(),
+  subskillId: z.string().nullable(),
+  subskillTitle: z.string().nullable(),
+  subskillLevel: z.number().nullable(),
+  subskillKbStatus: SubskillKbStatusSchema.nullable(),
+  sortOrder: z.number(),
+  title: z.string(),
+  bodyMarkdown: z.string(),
+  pitfallsMarkdown: z.string(),
+  sourceSessionIds: z.array(z.string()),
+  sourceCardIds: z.array(z.string()),
+  userEdited: z.boolean(),
+  lastSynthesizedAt: z.string().nullable(),
+  updatedAt: z.string(),
+});
+export type KbSectionDto = z.infer<typeof KbSectionDtoSchema>;
+
+export const KbArticleDetailSchema = z.object({
+  article: z.object({
+    id: z.string().nullable(),
+    topicId: z.string(),
+    slug: z.string(),
+    title: z.string(),
+    overviewMarkdown: z.string(),
+    updatedAt: z.string(),
+  }),
+  topic: TopicDtoSchema,
+  sections: z.array(KbSectionDtoSchema),
+  cohorts: z.array(CohortSummarySchema),
+  sourceCards: z.array(FlashcardDtoSchema),
+});
+export type KbArticleDetail = z.infer<typeof KbArticleDetailSchema>;
+
+export const KbRevisionDtoSchema = z.object({
+  id: z.string(),
+  sectionId: z.string(),
+  sectionTitle: z.string(),
+  triggerType: KbRevisionTriggerSchema,
+  changeSummary: z.string(),
+  snapshotTitle: z.string(),
+  snapshotBodyMarkdown: z.string(),
+  snapshotPitfallsMarkdown: z.string(),
+  createdAt: z.string(),
+});
+export type KbRevisionDto = z.infer<typeof KbRevisionDtoSchema>;
+
+export const KbSearchHitDtoSchema = z.object({
+  docKind: z.enum(["section", "overview"]),
+  articleId: z.string(),
+  articleSlug: z.string(),
+  articleTitle: z.string(),
+  sectionId: z.string().nullable(),
+  sectionTitle: z.string().nullable(),
+  snippet: z.string(),
+  score: z.number(),
+});
+export type KbSearchHitDto = z.infer<typeof KbSearchHitDtoSchema>;
+
+export const CreateCustomKbSectionInputSchema = z.object({
+  title: z.string().trim().min(1, "Section title is required").max(200),
+  bodyMarkdown: z.string().trim().min(1, "Section content is required").max(40000),
+  pitfallsMarkdown: z.string().max(16000).optional().default(""),
+});
+export type CreateCustomKbSectionInput = z.input<
+  typeof CreateCustomKbSectionInputSchema
+>;
+
+export const UpdateKbSectionInputSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  bodyMarkdown: z.string().max(40000),
+  pitfallsMarkdown: z.string().max(16000).optional().default(""),
+  changeSummary: z.string().trim().max(300).optional(),
+});
+export type UpdateKbSectionInput = z.input<typeof UpdateKbSectionInputSchema>;
+
+export const UpdateKbOverviewInputSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  overviewMarkdown: z.string().max(40000),
+});
+export type UpdateKbOverviewInput = z.infer<typeof UpdateKbOverviewInputSchema>;
