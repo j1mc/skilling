@@ -411,6 +411,7 @@ describe("Frontend client Web Crypto OAC SHA-256 signing & fetch SSE streaming",
       actualBodySha256: string;
       bodyText: string;
       authHeader?: string;
+      skillingAuthHeader?: string;
     }> = [];
 
     const server = http.createServer((req, res) => {
@@ -419,7 +420,15 @@ describe("Frontend client Web Crypto OAC SHA-256 signing & fetch SSE streaming",
         http.IncomingMessage;
       rawBodyStream.method = req.method;
       rawBodyStream.url = req.url;
-      rawBodyStream.headers = req.headers;
+      // Simulate CloudFront Function URL OAC overwriting Authorization with SigV4
+      // while forwarding X-Skilling-Authorization untouched to Lambda.
+      rawBodyStream.headers = req.headers["x-skilling-authorization"]
+        ? {
+            ...req.headers,
+            authorization:
+              "AWS4-HMAC-SHA256 Credential=cloudfront-oac/20261120/us-east-1/lambda/aws4_request",
+          }
+        : req.headers;
 
       req.on("data", (chunk: Buffer) => {
         chunks.push(chunk);
@@ -437,6 +446,10 @@ describe("Frontend client Web Crypto OAC SHA-256 signing & fetch SSE streaming",
           actualBodySha256: createHash("sha256").update(rawBuf).digest("hex"),
           bodyText: rawBuf.toString("utf8"),
           authHeader: req.headers.authorization,
+          skillingAuthHeader:
+            typeof req.headers["x-skilling-authorization"] === "string"
+              ? req.headers["x-skilling-authorization"]
+              : undefined,
         });
         rawBodyStream.end();
       });
@@ -542,6 +555,7 @@ describe("Frontend client Web Crypto OAC SHA-256 signing & fetch SSE streaming",
         (r) => r.method === "POST" && r.url === "/api/topics"
       );
       expect(postCreate?.authHeader).toBe("Bearer fresh-owner-jwt");
+      expect(postCreate?.skillingAuthHeader).toBe("Bearer fresh-owner-jwt");
       expect(postCreate?.sha256Header).toBe(postCreate?.actualBodySha256);
 
       const postSession = recordedRequests.find(

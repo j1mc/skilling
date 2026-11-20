@@ -2,6 +2,7 @@ import {
   forwardRef,
   useCallback,
   useEffect,
+  useRef,
   useState,
   type ComponentProps,
 } from "react";
@@ -132,7 +133,10 @@ function AuthBoundary() {
     cognitoEnabled ? "checking" : "authenticated"
   );
   const [authError, setAuthError] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [isRedirecting, setIsRedirecting] = useState(false);
+  const autoRedirectedRef = useRef(false);
+  const hadAuthenticatedSessionRef = useRef(false);
 
   const isCallbackRoute = location.pathname === "/auth/callback";
 
@@ -143,8 +147,25 @@ function AuthBoundary() {
     }
     try {
       const token = await getValidAccessToken();
-      setAuthStatus(token ? "authenticated" : "unauthenticated");
+      if (token) {
+        hadAuthenticatedSessionRef.current = true;
+        autoRedirectedRef.current = true;
+        setSessionNotice(null);
+        setAuthStatus("authenticated");
+      } else {
+        if (hadAuthenticatedSessionRef.current) {
+          setSessionNotice(
+            "Your session expired or could not be verified. Sign in again to continue."
+          );
+        }
+        setAuthStatus("unauthenticated");
+      }
     } catch {
+      if (hadAuthenticatedSessionRef.current) {
+        setSessionNotice(
+          "Your session expired or could not be verified. Sign in again to continue."
+        );
+      }
       setAuthStatus("unauthenticated");
     }
   }, [cognitoEnabled]);
@@ -175,7 +196,9 @@ function AuthBoundary() {
     if (
       !cognitoEnabled ||
       isCallbackRoute ||
-      authStatus !== "unauthenticated"
+      authStatus !== "unauthenticated" ||
+      autoRedirectedRef.current ||
+      hadAuthenticatedSessionRef.current
     ) {
       return;
     }
@@ -190,6 +213,7 @@ function AuthBoundary() {
 
     const returnTo = `${location.pathname}${location.search}`;
     const timer = setTimeout(() => {
+      autoRedirectedRef.current = true;
       setIsRedirecting(true);
       void startCognitoLogin({ returnTo }).catch((err) => {
         setAuthError(
@@ -218,7 +242,12 @@ function AuthBoundary() {
       <Theme theme={defaultTheme} mode="system">
         <ToastViewport position="bottomEnd" maxVisible={3}>
           <AuthCallbackPage
-            onAuthenticated={() => setAuthStatus("authenticated")}
+            onAuthenticated={() => {
+              hadAuthenticatedSessionRef.current = true;
+              autoRedirectedRef.current = true;
+              setSessionNotice(null);
+              setAuthStatus("authenticated");
+            }}
           />
         </ToastViewport>
       </Theme>
@@ -232,6 +261,7 @@ function AuthBoundary() {
           <CognitoAuthGateView
             status={authStatus}
             configError={authError}
+            sessionNotice={sessionNotice}
             isRedirecting={isRedirecting}
             onSignIn={handleManualLogin}
           />

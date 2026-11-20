@@ -109,6 +109,7 @@ export function AuthCallbackPage({ onAuthenticated }: AuthCallbackPageProps) {
 export interface CognitoAuthGateViewProps {
   status: "checking" | "unauthenticated";
   configError: string | null;
+  sessionNotice?: string | null;
   isRedirecting: boolean;
   onSignIn: () => void;
 }
@@ -116,6 +117,7 @@ export interface CognitoAuthGateViewProps {
 export function CognitoAuthGateView({
   status,
   configError,
+  sessionNotice,
   isRedirecting,
   onSignIn,
 }: CognitoAuthGateViewProps) {
@@ -137,14 +139,24 @@ export function CognitoAuthGateView({
             />
           ) : (
             <VStack gap={4} hAlign="center">
-              <Spinner
-                size="lg"
-                label={
-                  status === "checking"
-                    ? "Checking session..."
-                    : "Redirecting to Cognito sign-in..."
-                }
-              />
+              {sessionNotice ? (
+                <Banner
+                  status="warning"
+                  collapsible={false}
+                  title="Session ended"
+                  description={sessionNotice}
+                />
+              ) : null}
+              {status === "checking" || isRedirecting ? (
+                <Spinner
+                  size="lg"
+                  label={
+                    status === "checking"
+                      ? "Checking session..."
+                      : "Redirecting to Cognito sign-in..."
+                  }
+                />
+              ) : null}
               <Text type="supporting" color="secondary">
                 Protected by Amazon Cognito PKCE and TOTP MFA.
               </Text>

@@ -253,6 +253,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
         throw new ApiError(401, "UNAUTHORIZED", "Authentication required");
       }
       headers.Authorization = `Bearer ${token}`;
+      headers["X-Skilling-Authorization"] = `Bearer ${token}`;
     }
 
     let body = init?.body;

@@ -83,8 +83,12 @@ export async function authenticateRequest(
     return { principalId: "local-user", authenticated: false };
   }
 
-  const authHeader = readSingleHeader(headers, "authorization") ?? "";
-  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  const skillingAuthHeader =
+    readSingleHeader(headers, "x-skilling-authorization")?.trim() ?? "";
+  const fallbackAuthHeader =
+    readSingleHeader(headers, "authorization")?.trim() ?? "";
+  const candidateHeader = skillingAuthHeader || fallbackAuthHeader;
+  const match = /^Bearer\s+(.+)$/i.exec(candidateHeader);
   const token = match?.[1]?.trim();
   if (!token) {
     throw new HttpError(401, "UNAUTHORIZED", "Missing Bearer access token.");
