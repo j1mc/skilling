@@ -17,7 +17,6 @@ import { Heading } from "@astryxdesign/core/Heading";
 import { useMediaQuery, useStreamingText } from "@astryxdesign/core/hooks";
 import { Icon } from "@astryxdesign/core/Icon";
 import {
-  Card,
   HStack,
   Layout,
   LayoutContent,
@@ -136,6 +135,7 @@ export function SocraticStudioPage() {
   const abortRef = useRef<AbortController | null>(null);
   const kickoffTopicRef = useRef<string | null>(null);
   const isSendingRef = useRef(false);
+  const chatLayoutRef = useRef<HTMLDivElement | null>(null);
 
   const displayedStreamText = useStreamingText(streamingText, isStreaming, {
     speed: "fast",
@@ -207,6 +207,13 @@ export function SocraticStudioPage() {
       setComposerValue("");
       setStreamingText("");
       setIsStreaming(true);
+
+      requestAnimationFrame(() => {
+        const el = chatLayoutRef.current;
+        if (el && el.scrollHeight - el.scrollTop - el.clientHeight > 24) {
+          el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+        }
+      });
 
       const controller = new AbortController();
       abortRef.current = controller;
@@ -528,6 +535,11 @@ export function SocraticStudioPage() {
   const autoCommitDefault = settings?.autoCommitCards ?? false;
   const hasClosableSession =
     Boolean(activeSession) && activeSession?.status === "active";
+  const hasConversationContent =
+    messages.length > 0 ||
+    Boolean(pendingUserPrompt) ||
+    isStreaming ||
+    Boolean(streamError);
 
   function renderSkillMapContent() {
     return (
@@ -787,128 +799,126 @@ export function SocraticStudioPage() {
         }
         content={
           <LayoutContent padding={0} isScrollable={false}>
-            <ChatLayout
-              density="balanced"
-              composer={
-                <ChatComposer
-                  value={composerValue}
-                  onChange={setComposerValue}
-                  onSubmit={(val) => void handleSendMessage(val)}
-                  onStop={() => abortRef.current?.abort()}
-                  isStopShown={isStreaming}
-                  isDisabled={isClosing}
-                  placeholder="Answer the tutor's question, ask for hints, or type 'just tell me'..."
-                  footerActions={
-                    <HStack gap={1.5} wrap="wrap">
-                      {QUICK_COMMANDS.map((cmd) => (
-                        <Token
-                          key={cmd}
-                          size="sm"
-                          label={cmd}
-                          isDisabled={isStreaming}
-                          onClick={() => void handleSendMessage(cmd)}
-                        />
-                      ))}
-                    </HStack>
-                  }
-                />
-              }
-            >
-              {streamError ? (
-                <Card padding={4}>
-                  <Banner
-                    status="error"
-                    collapsible={false}
-                    title="Streaming turn error"
-                    description={streamError}
+            <VStack height="100%" minHeight={0} width="100%">
+              <ChatLayout
+                ref={chatLayoutRef}
+                density="balanced"
+                composer={
+                  <ChatComposer
+                    value={composerValue}
+                    onChange={setComposerValue}
+                    onSubmit={(val) => void handleSendMessage(val)}
+                    onStop={() => abortRef.current?.abort()}
+                    isStopShown={isStreaming}
+                    isDisabled={isClosing}
+                    placeholder="Answer the tutor's question, ask for hints, or type 'just tell me'..."
+                    footerActions={
+                      <HStack gap={1.5} wrap="wrap">
+                        {QUICK_COMMANDS.map((cmd) => (
+                          <Token
+                            key={cmd}
+                            size="sm"
+                            label={cmd}
+                            isDisabled={isStreaming}
+                            onClick={() => void handleSendMessage(cmd)}
+                          />
+                        ))}
+                      </HStack>
+                    }
                   />
-                </Card>
-              ) : null}
-
-              <ChatMessageList
-                align="top"
-                isStreaming={isStreaming}
+                }
                 emptyState={
-                  messages.length === 0 && !pendingUserPrompt && !isStreaming ? (
-                    <EmptyState
-                      isCompact
-                      title="Ready to begin Socratic tutoring"
-                      description="Answer questions one turn at a time to map your knowledge from 0 to 5, or jump right in below."
-                      icon={<Icon icon={AcademicCapIcon} size="lg" />}
-                      actions={
-                        <Button
-                          label="Begin Diagnostic Session"
-                          variant="primary"
-                          onClick={() =>
-                            void handleSendMessage(
-                              `I want to master ${topic.title} (target ${topic.targetLevel}/5). Assess my goal and start the diagnostic placement.`
-                            )
-                          }
-                        />
-                      }
-                    />
-                  ) : undefined
+                  <EmptyState
+                    isCompact
+                    title="Ready to begin Socratic tutoring"
+                    description="Answer questions one turn at a time to map your knowledge from 0 to 5, or jump right in below."
+                    icon={<Icon icon={AcademicCapIcon} size="lg" />}
+                    actions={
+                      <Button
+                        label="Begin Diagnostic Session"
+                        variant="primary"
+                        onClick={() =>
+                          void handleSendMessage(
+                            `I want to master ${topic.title} (target ${topic.targetLevel}/5). Assess my goal and start the diagnostic placement.`
+                          )
+                        }
+                      />
+                    }
+                  />
                 }
               >
-                {messages.map((m) => {
-                  const sender = m.role === "user" ? "user" : "assistant";
-                  const patches =
-                    m.role === "assistant"
-                      ? extractPatchBadges(m.metadataJson)
-                      : [];
-                  return (
-                    <ChatMessage key={m.id} sender={sender}>
-                      <ChatMessageBubble
-                        variant={sender === "user" ? "filled" : "ghost"}
-                        width={sender === "user" ? undefined : "100%"}
-                      >
-                        <VStack gap={2}>
-                          <Markdown contentWidth="100%">{m.content}</Markdown>
-                          {patches.length > 0 ? (
-                            <HStack gap={1.5} wrap="wrap">
-                              {patches.map((label, idx) => (
-                                <Token
-                                  key={`${m.id}-p-${idx}`}
-                                  size="sm"
-                                  color="teal"
-                                  label={label}
-                                />
-                              ))}
-                            </HStack>
-                          ) : null}
-                        </VStack>
-                      </ChatMessageBubble>
-                    </ChatMessage>
-                  );
-                })}
+                {hasConversationContent ? (
+                  <ChatMessageList align="top" isStreaming={isStreaming}>
+                    {messages.map((m) => {
+                      const sender = m.role === "user" ? "user" : "assistant";
+                      const patches =
+                        m.role === "assistant"
+                          ? extractPatchBadges(m.metadataJson)
+                          : [];
+                      return (
+                        <ChatMessage key={m.id} sender={sender}>
+                          <ChatMessageBubble
+                            variant={sender === "user" ? "filled" : "ghost"}
+                            width={sender === "user" ? undefined : "100%"}
+                          >
+                            <VStack gap={2}>
+                              <Markdown contentWidth="100%">{m.content}</Markdown>
+                              {patches.length > 0 ? (
+                                <HStack gap={1.5} wrap="wrap">
+                                  {patches.map((label, idx) => (
+                                    <Token
+                                      key={`${m.id}-p-${idx}`}
+                                      size="sm"
+                                      color="teal"
+                                      label={label}
+                                    />
+                                  ))}
+                                </HStack>
+                              ) : null}
+                            </VStack>
+                          </ChatMessageBubble>
+                        </ChatMessage>
+                      );
+                    })}
 
-                {pendingUserPrompt ? (
-                  <ChatMessage sender="user">
-                    <ChatMessageBubble variant="filled">
-                      <Markdown contentWidth="100%">
-                        {pendingUserPrompt}
-                      </Markdown>
-                    </ChatMessageBubble>
-                  </ChatMessage>
-                ) : null}
+                    {pendingUserPrompt ? (
+                      <ChatMessage sender="user">
+                        <ChatMessageBubble variant="filled">
+                          <Markdown contentWidth="100%">
+                            {pendingUserPrompt}
+                          </Markdown>
+                        </ChatMessageBubble>
+                      </ChatMessage>
+                    ) : null}
 
-                {isStreaming ? (
-                  <ChatMessage sender="assistant">
-                    <ChatMessageBubble variant="ghost" width="100%">
-                      {displayedStreamText ? (
-                        <Markdown contentWidth="100%" isStreaming>
-                          {displayedStreamText}
-                        </Markdown>
-                      ) : (
-                        <Text type="supporting" color="secondary">
-                          Thinking and syncing skill map...
-                        </Text>
-                      )}
-                    </ChatMessageBubble>
-                  </ChatMessage>
+                    {isStreaming ? (
+                      <ChatMessage sender="assistant">
+                        <ChatMessageBubble variant="ghost" width="100%">
+                          {displayedStreamText ? (
+                            <Markdown contentWidth="100%" isStreaming>
+                              {displayedStreamText}
+                            </Markdown>
+                          ) : (
+                            <Text type="supporting" color="secondary">
+                              Thinking and syncing skill map...
+                            </Text>
+                          )}
+                        </ChatMessageBubble>
+                      </ChatMessage>
+                    ) : null}
+
+                    {streamError ? (
+                      <Banner
+                        status="error"
+                        collapsible={false}
+                        title="Streaming turn error"
+                        description={streamError}
+                      />
+                    ) : null}
+                  </ChatMessageList>
                 ) : null}
-              </ChatMessageList>
-            </ChatLayout>
+              </ChatLayout>
+            </VStack>
           </LayoutContent>
         }
         end={
