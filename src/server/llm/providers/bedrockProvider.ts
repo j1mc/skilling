@@ -639,7 +639,7 @@ export const bedrockProvider: ProviderAdapter = {
       request.task ?? "extraction"
     );
     const maxTokens =
-      request.maxTokens ?? (request.task === "synthesis" ? 3072 : 2048);
+      request.maxTokens ?? (request.task === "synthesis" ? 4096 : 2048);
 
     const buildCommand = (tier: "flex" | "default" | undefined) =>
       new ConverseCommand({

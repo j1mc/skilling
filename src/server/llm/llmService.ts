@@ -604,7 +604,7 @@ export function createLLMService(
           {
             systemPrompt,
             messages: [{ role: "user", content: JSON.stringify(input) }],
-            maxTokens: 3072,
+            maxTokens: 4096,
             signal,
             task: "synthesis",
           },

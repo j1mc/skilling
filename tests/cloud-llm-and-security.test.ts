@@ -7,6 +7,7 @@ import {
 } from "@aws-sdk/client-bedrock-runtime";
 import { build as esbuild } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { createAppHandler, createAppServer } from "../src/server/app.js";
 import { clearJwtVerifierCacheForTests } from "../src/server/auth/jwtVerifier.js";
 import { createRateLimiter } from "../src/server/auth/rateLimiter.js";
@@ -18,6 +19,10 @@ import {
   createLambdaStreamHandler,
   type LambdaResponseStream,
 } from "../src/server/lambda.js";
+import {
+  extractJsonString,
+  parseAndValidateJson,
+} from "../src/server/llm/jsonUtils.js";
 import {
   createLLMService,
   resetLlmCircuitBreakersForTests,
@@ -1127,5 +1132,71 @@ describe("API auth, rate limits, 64KB body cap, SSE heartbeats & Lambda bridge",
     expect(bundled.text).not.toContain("from\"better-sqlite3\"");
     const gzippedBytes = gzipSync(bundled.contents).byteLength;
     expect(gzippedBytes).toBeLessThan(600 * 1024);
+  });
+});
+
+describe("JSON extraction with embedded Markdown fences & prose", () => {
+  const synthSchema = z.object({
+    sectionTitle: z.string(),
+    bodyMarkdown: z.string(),
+  });
+
+  it("preserves raw JSON when string fields contain embedded bash and json code fences", () => {
+    const raw = JSON.stringify({
+      sectionTitle: "Routing & default gateways",
+      bodyMarkdown: [
+        "Inspect routes first:",
+        "",
+        "```bash",
+        "# View kernel routing table",
+        "ip route show",
+        "```",
+        "",
+        "Example structured output:",
+        "",
+        "```json",
+        '{"metric": 100}',
+        "```",
+      ].join("\n"),
+    });
+
+    expect(extractJsonString(raw)).toBe(raw);
+    const parsed = parseAndValidateJson(raw, synthSchema);
+    expect(parsed.sectionTitle).toBe("Routing & default gateways");
+    expect(parsed.bodyMarkdown).toContain("```bash\n# View kernel routing table\nip route show\n```");
+    expect(parsed.bodyMarkdown).toContain('```json\n{"metric": 100}\n```');
+  });
+
+  it("unwraps outer json fence when inner markdown code fences exist inside string fields", () => {
+    const inner = JSON.stringify({
+      sectionTitle: "Socket inspection",
+      bodyMarkdown: "Run:\n\n```bash\nss -tulnp\n```",
+    });
+    const wrapped = `\`\`\`json\n${inner}\n\`\`\``;
+
+    const parsed = parseAndValidateJson(wrapped, synthSchema);
+    expect(parsed.sectionTitle).toBe("Socket inspection");
+    expect(parsed.bodyMarkdown).toContain("```bash\nss -tulnp\n```");
+  });
+
+  it("ignores bracketed citations in leading prose and trailing commentary after the JSON object", () => {
+    const raw = [
+      "Sure! Here is the synthesized section [1] with CLI commands:",
+      '{"sectionTitle":"Bonding","bodyMarkdown":"Compare [active-backup] vs {802.3ad}:\\n```bash\\ncat /proc/net/bonding/bond0\\n```"}',
+      "Let me know if you want another section.",
+    ].join("\n");
+
+    const parsed = parseAndValidateJson(raw, synthSchema);
+    expect(parsed.sectionTitle).toBe("Bonding");
+    expect(parsed.bodyMarkdown).toContain("Compare [active-backup] vs {802.3ad}");
+  });
+
+  it("repairs literal unescaped newlines and tabs inside JSON string values", () => {
+    const rawWithLiteralControlChars =
+      '{"sectionTitle":"DNS\tResolution","bodyMarkdown":"Line one\nLine two"}';
+
+    const parsed = parseAndValidateJson(rawWithLiteralControlChars, synthSchema);
+    expect(parsed.sectionTitle).toBe("DNS\tResolution");
+    expect(parsed.bodyMarkdown).toBe("Line one\nLine two");
   });
 });
