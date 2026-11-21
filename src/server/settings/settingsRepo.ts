@@ -4,6 +4,7 @@ import {
   DEFAULT_MODELS_BY_PROVIDER,
   DEFAULT_OPENAI_BASE_URL,
   LLMProviderIdSchema,
+  OPENROUTER_BASE_URL,
   RetentionPresetSchema,
   type ColorMode,
   type LLMProviderId,
@@ -42,6 +43,7 @@ const SETTING_KEYS = {
   autoCommitCards: "auto_commit_cards",
   themeSlug: "theme_slug",
   colorMode: "color_mode",
+  openrouterApiKey: "api_key_openrouter",
   geminiApiKey: "api_key_gemini",
   anthropicApiKey: "api_key_anthropic",
   openaiApiKey: "api_key_openai_compatible",
@@ -310,6 +312,14 @@ function buildPublicSettingsFromMap(
       ? { configured: true, source: "iam", hint: null }
       : { configured: false, source: "none", hint: null };
 
+  const openrouter = cloudMode
+    ? resolveCloudSsmSecret(ssmSecrets?.openrouterApiKey)
+    : resolveLocalSecret(
+        map,
+        SETTING_KEYS.openrouterApiKey,
+        env.OPENROUTER_API_KEY
+      );
+
   const gemini = cloudMode
     ? resolveCloudSsmSecret(ssmSecrets?.geminiApiKey)
     : resolveLocalSecret(map, SETTING_KEYS.geminiApiKey, env.GEMINI_API_KEY);
@@ -343,6 +353,7 @@ function buildPublicSettingsFromMap(
     colorMode: resolveColorMode(map),
     keys: {
       bedrock: bedrockStatus,
+      openrouter: openrouter.status,
       gemini: gemini.status,
       anthropic: anthropic.status,
       openaiCompatible: openaiCompatible.status,
@@ -355,6 +366,7 @@ function hasAnyApiKeyField(
 ): boolean {
   if (!apiKeys) return false;
   return (
+    apiKeys.openrouter !== undefined ||
     apiKeys.gemini !== undefined ||
     apiKeys.anthropic !== undefined ||
     apiKeys.openaiCompatible !== undefined
@@ -436,6 +448,7 @@ function buildSettingsUpdates(
 
   if (input.apiKeys && !cloudMode) {
     const keyEntries: Array<[SettingKey, string | null | undefined]> = [
+      [SETTING_KEYS.openrouterApiKey, input.apiKeys.openrouter],
       [SETTING_KEYS.geminiApiKey, input.apiKeys.gemini],
       [SETTING_KEYS.anthropicApiKey, input.apiKeys.anthropic],
       [SETTING_KEYS.openaiApiKey, input.apiKeys.openaiCompatible],
@@ -473,9 +486,17 @@ function resolveExternalSecretForProvider(
     return undefined;
   }
   if (cloudMode) {
+    if (provider === "openrouter") return ssmSecrets?.openrouterApiKey?.trim();
     if (provider === "gemini") return ssmSecrets?.geminiApiKey?.trim();
     if (provider === "anthropic") return ssmSecrets?.anthropicApiKey?.trim();
     return ssmSecrets?.openaiApiKey?.trim();
+  }
+  if (provider === "openrouter") {
+    return resolveLocalSecret(
+      map,
+      SETTING_KEYS.openrouterApiKey,
+      env.OPENROUTER_API_KEY
+    ).value;
   }
   if (provider === "gemini") {
     return resolveLocalSecret(map, SETTING_KEYS.geminiApiKey, env.GEMINI_API_KEY)
@@ -555,10 +576,16 @@ function buildRuntimeLLMConfigFromMap(
     ? getAllowedCloudOpenAIBaseUrls(allowlistOpts)
     : [];
 
-  let baseUrl = override?.baseUrl?.trim() || resolveOpenAIBaseUrl(map, env, ssmSecrets);
+  let baseUrl = override?.baseUrl?.trim()
+    ? override.baseUrl.trim()
+    : provider === "openrouter"
+      ? OPENROUTER_BASE_URL
+      : resolveOpenAIBaseUrl(map, env, ssmSecrets);
   if (
     cloudMode &&
-    (provider === "openai_compatible" || Boolean(override?.baseUrl?.trim()))
+    (provider === "openai_compatible" ||
+      provider === "openrouter" ||
+      Boolean(override?.baseUrl?.trim()))
   ) {
     baseUrl = validateCloudOpenAIBaseUrl(baseUrl, allowlistOpts);
   }
@@ -581,8 +608,15 @@ function buildRuntimeLLMConfigFromMap(
     const fbModel =
       resolveFallbackModel(map, env, fallbackProvider) ??
       DEFAULT_MODELS_BY_PROVIDER[fallbackProvider];
-    let fbBaseUrl = resolveOpenAIBaseUrl(map, env, ssmSecrets);
-    if (cloudMode && fallbackProvider === "openai_compatible") {
+    let fbBaseUrl =
+      fallbackProvider === "openrouter"
+        ? OPENROUTER_BASE_URL
+        : resolveOpenAIBaseUrl(map, env, ssmSecrets);
+    if (
+      cloudMode &&
+      (fallbackProvider === "openai_compatible" ||
+        fallbackProvider === "openrouter")
+    ) {
       fbBaseUrl = validateCloudOpenAIBaseUrl(fbBaseUrl, allowlistOpts);
     }
     const fbApiKey = resolveExternalSecretForProvider(

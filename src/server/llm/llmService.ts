@@ -37,6 +37,7 @@ import type {
 
 const PROVIDERS: Record<LLMProviderId, ProviderAdapter> = {
   bedrock: bedrockProvider,
+  openrouter: openaiCompatibleProvider,
   gemini: geminiProvider,
   anthropic: anthropicProvider,
   openai_compatible: openaiCompatibleProvider,

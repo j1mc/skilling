@@ -156,4 +156,56 @@ describe("Settings precedence & secret masking", () => {
       db.close();
     }
   });
+
+  it("supports top-level openrouter provider, key masking, env fallback, and auto-wired base URL", () => {
+    const db = openDatabase(":memory:");
+    try {
+      const env: NodeJS.ProcessEnv = {
+        LLM_PROVIDER: "openrouter",
+        OPENROUTER_API_KEY: "sk-or-v1-env-secret-4321",
+      };
+
+      const initial = getPublicSettings(db, env);
+      expect(initial.llmProvider).toBe("openrouter");
+      expect(initial.llmModel).toBe("anthropic/claude-sonnet-4.6");
+      expect(initial.keys.openrouter).toEqual({
+        configured: true,
+        source: "env",
+        hint: "...4321",
+      });
+      expect(JSON.stringify(initial)).not.toContain("sk-or-v1-env-secret-4321");
+
+      const updated = updateSettings(
+        db,
+        {
+          apiKeys: {
+            openrouter: "sk-or-v1-db-secret-9999",
+          },
+        },
+        env
+      );
+      expect(updated.keys.openrouter).toEqual({
+        configured: true,
+        source: "db",
+        hint: "...9999",
+      });
+
+      const runtime = resolveRuntimeLLMConfig(db, env, {
+        provider: "openrouter",
+        model: "google/gemini-2.5-pro",
+      });
+      expect(runtime.baseUrl).toBe("https://openrouter.ai/api/v1");
+      expect(runtime.apiKey).toBe("sk-or-v1-db-secret-9999");
+      expect(isProviderConfigured(runtime)).toBe(true);
+
+      const cleared = updateSettings(db, { apiKeys: { openrouter: null } }, env);
+      expect(cleared.keys.openrouter).toEqual({
+        configured: true,
+        source: "env",
+        hint: "...4321",
+      });
+    } finally {
+      db.close();
+    }
+  });
 });

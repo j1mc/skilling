@@ -222,6 +222,16 @@ export class SkillingAppStack extends Stack {
           resources: bedrockFoundationResources,
         }),
         new iam.PolicyStatement({
+          sid: "BedrockListInferenceProfilesInRegion",
+          actions: ["bedrock:ListInferenceProfiles"],
+          resources: ["*"],
+          conditions: {
+            StringEquals: {
+              "aws:RequestedRegion": this.region,
+            },
+          },
+        }),
+        new iam.PolicyStatement({
           sid: "SsmReadOnlyExternalProviderSecretsAndRuntimeFlags",
           actions: [
             "ssm:GetParameter",
@@ -267,6 +277,7 @@ export class SkillingAppStack extends Stack {
 
     // cdk-nag v3 requires explicit acknowledgment for each narrow wildcard resource.
     for (const wildcardResource of [
+      "*",
       usInferenceProfileArn,
       ...bedrockFoundationResources,
       ssmProviderChildrenArn,
@@ -279,7 +290,7 @@ export class SkillingAppStack extends Stack {
         apiPolicy,
         this,
         wildcardResource,
-        "Wildcard is scoped strictly to Bedrock cross-region profiles/allowlisted model families, read-only /skilling/prod/* SSM prefix, or alias/aws/ssm KMS key conditioned on kms:ViaService."
+        "Wildcard is scoped strictly to read-only bedrock:ListInferenceProfiles in-region, Bedrock cross-region profiles/allowlisted model families, read-only /skilling/prod/* SSM prefix, or alias/aws/ssm KMS key conditioned on kms:ViaService."
       );
     }
 

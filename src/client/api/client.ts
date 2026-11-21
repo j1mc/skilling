@@ -13,6 +13,8 @@ import type {
   KbSearchHitDto,
   LearnIntakeInput,
   LearnIntakeResult,
+  LLMProviderId,
+  ProviderModelsResponse,
   PublicSettings,
   RetentionPreset,
   ReviewCardInput,
@@ -728,6 +730,19 @@ export function createApiClient(options: ApiClientOptions = {}) {
     getSettings(): Promise<PublicSettings> {
       return requestJson<PublicSettings>("/api/settings");
     },
+    listProviderModels(params: {
+      provider: LLMProviderId;
+      baseUrl?: string;
+      refresh?: boolean;
+    }): Promise<ProviderModelsResponse> {
+      const qs = new URLSearchParams();
+      qs.set("provider", params.provider);
+      if (params.baseUrl?.trim()) qs.set("baseUrl", params.baseUrl.trim());
+      if (params.refresh) qs.set("refresh", "1");
+      return requestJson<ProviderModelsResponse>(
+        `/api/settings/models?${qs.toString()}`
+      );
+    },
     updateSettings(input: UpdateSettingsInput): Promise<PublicSettings> {
       return requestJson<PublicSettings>("/api/settings", {
         method: "PUT",
@@ -774,5 +789,6 @@ export const listKbRevisions = defaultClient.listKbRevisions;
 export const restoreKbRevision = defaultClient.restoreKbRevision;
 export const downloadKbExport = defaultClient.downloadKbExport;
 export const getSettings = defaultClient.getSettings;
+export const listProviderModels = defaultClient.listProviderModels;
 export const updateSettings = defaultClient.updateSettings;
 export const testLLMConnection = defaultClient.testLLMConnection;

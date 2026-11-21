@@ -236,6 +236,7 @@ describe("Skilling CDK stacks & CloudFront SPA rewrite", () => {
     expect(apiPolicyText).toContain("dsql:DbConnect");
     expect(apiPolicyText).not.toContain("dsql:DbConnectAdmin");
     expect(apiPolicyText).toContain("bedrock:InvokeModelWithResponseStream");
+    expect(apiPolicyText).toContain("bedrock:ListInferenceProfiles");
     expect(apiPolicyText).toContain("ssm:GetParametersByPath");
     expect(apiPolicyText).not.toContain("ssm:PutParameter");
     expect(apiPolicyText).not.toContain("s3:");

@@ -13,6 +13,7 @@ import {
   CreateTopicInputSchema,
   FsrsStateSchema,
   LearnIntakeInputSchema,
+  LLMProviderIdSchema,
   ReviewCardInputSchema,
   TestLLMInputSchema,
   UpdateCardInputSchema,
@@ -64,6 +65,7 @@ import {
 } from "./kb/synthesisService.js";
 import { assessLearningIntake } from "./llm/intakeService.js";
 import { createLLMService } from "./llm/llmService.js";
+import { listProviderModels } from "./llm/modelCatalog.js";
 import type { LLMService } from "./llm/types.js";
 import {
   emitRequestLog,
@@ -1526,6 +1528,29 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
             const input = UpdateSettingsInputSchema.parse(body);
             const updated = await updateSettingsAsync(store, input, env);
             respondJson(200, updated);
+            return;
+          }
+
+          if (pathname === "/api/settings/models" && method === "GET") {
+            const rawProvider = url.searchParams.get("provider");
+            const provider = rawProvider
+              ? LLMProviderIdSchema.parse(rawProvider)
+              : undefined;
+            const rawBaseUrl = url.searchParams.get("baseUrl")?.trim();
+            const refresh = url.searchParams.get("refresh") === "1";
+            const runtimeConfig = await resolveRuntimeLLMConfigAsync(
+              store,
+              env,
+              {
+                provider,
+                baseUrl: rawBaseUrl || undefined,
+              },
+              "socratic"
+            );
+            respondJson(
+              200,
+              await listProviderModels(runtimeConfig, { env, refresh })
+            );
             return;
           }
 

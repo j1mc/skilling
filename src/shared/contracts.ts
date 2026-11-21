@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const LLMProviderIdSchema = z.enum([
   "bedrock",
+  "openrouter",
   "gemini",
   "anthropic",
   "openai_compatible",
@@ -67,14 +68,35 @@ export const KbRevisionTriggerSchema = z.enum([
 ]);
 export type KbRevisionTrigger = z.infer<typeof KbRevisionTriggerSchema>;
 
+export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+
 export const DEFAULT_MODELS_BY_PROVIDER: Record<LLMProviderId, string> = {
   bedrock: "us.anthropic.claude-sonnet-4-6",
+  openrouter: "anthropic/claude-sonnet-4.6",
   gemini: "gemini-2.5-pro",
   anthropic: "claude-sonnet-4-5",
   openai_compatible: "gpt-4.1",
 };
 
 export const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
+
+export const ModelOptionDtoSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  description: z.string().optional(),
+  recommended: z.boolean().optional(),
+  contextLength: z.number().int().positive().optional(),
+  isFree: z.boolean().optional(),
+});
+export type ModelOptionDto = z.infer<typeof ModelOptionDtoSchema>;
+
+export const ProviderModelsResponseSchema = z.object({
+  provider: LLMProviderIdSchema,
+  source: z.enum(["live", "curated"]),
+  models: z.array(ModelOptionDtoSchema),
+  warning: z.string().nullable().optional(),
+});
+export type ProviderModelsResponse = z.infer<typeof ProviderModelsResponseSchema>;
 
 export const ProviderKeyStatusSchema = z.object({
   configured: z.boolean(),
@@ -100,6 +122,7 @@ export const PublicSettingsSchema = z.object({
   colorMode: ColorModeSchema,
   keys: z.object({
     bedrock: ProviderKeyStatusSchema,
+    openrouter: ProviderKeyStatusSchema,
     gemini: ProviderKeyStatusSchema,
     anthropic: ProviderKeyStatusSchema,
     openaiCompatible: ProviderKeyStatusSchema,
@@ -122,6 +145,7 @@ export const UpdateSettingsInputSchema = z.object({
   colorMode: ColorModeSchema.optional(),
   apiKeys: z
     .object({
+      openrouter: z.string().nullable().optional(),
       gemini: z.string().nullable().optional(),
       anthropic: z.string().nullable().optional(),
       openaiCompatible: z.string().nullable().optional(),

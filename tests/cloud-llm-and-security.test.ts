@@ -28,6 +28,10 @@ import {
   resetLlmCircuitBreakersForTests,
 } from "../src/server/llm/llmService.js";
 import {
+  resetModelCatalogCacheForTests,
+  setModelCatalogTransportForTests,
+} from "../src/server/llm/modelCatalog.js";
+import {
   bedrockProvider,
   resetBedrockStateForTests,
   resolveBedrockCacheMode,
@@ -60,6 +64,8 @@ afterEach(() => {
   resetSsmCachesForTests();
   resetBedrockStateForTests();
   resetLlmCircuitBreakersForTests();
+  setModelCatalogTransportForTests(null);
+  resetModelCatalogCacheForTests();
   clearJwtVerifierCacheForTests();
 });
 
@@ -148,6 +154,7 @@ describe("Cloud settings lockdown & OpenAI baseUrl SSRF allowlist", () => {
         if (command.constructor?.name === "GetParametersByPathCommand") {
           return {
             Parameters: [
+              { Name: "/skilling/prod/providers/openrouter/api-key", Value: "sk-or-ssm-secret-7777" },
               { Name: "/skilling/prod/providers/anthropic/api-key", Value: "sk-ant-ssm-secret-9999" },
               { Name: "/skilling/prod/providers/openai/api-key", Value: "sk-openai-ssm-8888" },
             ],
@@ -180,7 +187,22 @@ describe("Cloud settings lockdown & OpenAI baseUrl SSRF allowlist", () => {
         source: "ssm",
         hint: null,
       });
+      expect(settings.keys.openrouter).toEqual({
+        configured: true,
+        source: "ssm",
+        hint: null,
+      });
       expect(JSON.stringify(settings)).not.toContain("9999");
+      expect(JSON.stringify(settings)).not.toContain("7777");
+
+      const openrouterRuntime = await resolveRuntimeLLMConfigAsync(
+        store,
+        cloudEnv,
+        { provider: "openrouter", model: "anthropic/claude-sonnet-4.6" },
+        "socratic"
+      );
+      expect(openrouterRuntime.baseUrl).toBe("https://openrouter.ai/api/v1");
+      expect(openrouterRuntime.apiKey).toBe("sk-or-ssm-secret-7777");
 
       await expect(
         updateSettingsAsync(
@@ -1198,5 +1220,225 @@ describe("JSON extraction with embedded Markdown fences & prose", () => {
     const parsed = parseAndValidateJson(rawWithLiteralControlChars, synthSchema);
     expect(parsed.sectionTitle).toBe("DNS\tResolution");
     expect(parsed.bodyMarkdown).toBe("Line one\nLine two");
+  });
+});
+
+describe("Provider model catalog discovery & /api/settings/models", () => {
+  it("filters live Bedrock profiles to IAM-allowed ACTIVE us.* text profiles and serves OpenRouter catalog with caching", async () => {
+    let openrouterFetches = 0;
+
+    setModelCatalogTransportForTests({
+      async listBedrockInferenceProfiles() {
+        return [
+          {
+            inferenceProfileId: "us.anthropic.claude-sonnet-4-6",
+            inferenceProfileName: "US Anthropic Claude Sonnet 4.6",
+            status: "ACTIVE",
+            models: [
+              {
+                modelArn:
+                  "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6",
+              },
+            ],
+          },
+          {
+            inferenceProfileId: "us.amazon.nova-pro-v1:0",
+            inferenceProfileName: "US Nova Pro",
+            status: "ACTIVE",
+            models: [
+              {
+                modelArn:
+                  "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0",
+              },
+            ],
+          },
+          {
+            inferenceProfileId: "us.deepseek.r1-v1:0",
+            inferenceProfileName: "US DeepSeek-R1",
+            status: "ACTIVE",
+            models: [
+              {
+                modelArn:
+                  "arn:aws:bedrock:us-east-1::foundation-model/deepseek.r1-v1:0",
+              },
+            ],
+          },
+          {
+            inferenceProfileId: "global.anthropic.claude-sonnet-4-6",
+            inferenceProfileName: "Global Anthropic Claude Sonnet 4.6",
+            status: "ACTIVE",
+          },
+          {
+            inferenceProfileId: "us.anthropic.claude-opus-4-6-v1",
+            inferenceProfileName: "US Anthropic Claude Opus 4.6",
+            status: "ACTIVE",
+          },
+          {
+            inferenceProfileId: "us.meta.llama4-maverick-17b-instruct-v1:0",
+            inferenceProfileName: "US Llama 4 Maverick 17B Instruct",
+            status: "ACTIVE",
+          },
+          {
+            inferenceProfileId: "us.amazon.nova-canvas-v1:0",
+            inferenceProfileName: "US Nova Canvas",
+            status: "ACTIVE",
+          },
+          {
+            inferenceProfileId: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+            inferenceProfileName: "US Inactive Haiku",
+            status: "INACTIVE",
+          },
+        ];
+      },
+      async fetchJson(url) {
+        if (url === "https://openrouter.ai/api/v1/models") {
+          openrouterFetches += 1;
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              data: [
+                {
+                  id: "anthropic/claude-sonnet-4.6",
+                  name: "Anthropic: Claude Sonnet 4.6",
+                  context_length: 200000,
+                  architecture: { output_modalities: ["text"] },
+                  pricing: { prompt: "0.000003", completion: "0.000015" },
+                },
+                {
+                  id: "deepseek/deepseek-r1:free",
+                  name: "DeepSeek: R1",
+                  context_length: 163840,
+                  architecture: { modality: "text->text" },
+                  pricing: { prompt: "0", completion: "0" },
+                },
+                {
+                  id: "black-forest-labs/flux.2-pro",
+                  name: "FLUX Image Gen",
+                  context_length: 4096,
+                  architecture: {
+                    modality: "text->image",
+                    output_modalities: ["image"],
+                  },
+                  pricing: { prompt: "0", completion: "0" },
+                },
+              ],
+            },
+          };
+        }
+        return { ok: false, status: 500, data: null };
+      },
+    });
+
+    const store = await openSqliteDataStore(":memory:");
+    const server = createAppServer({
+      store,
+      env: {
+        SKILLING_CLOUD_MODE: "false",
+        AWS_REGION: "us-east-1",
+      },
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", () => resolve())
+    );
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const bedrockRes = await fetch(`${baseUrl}/api/settings/models?provider=bedrock`);
+      expect(bedrockRes.status).toBe(200);
+      const bedrockJson = (await bedrockRes.json()) as {
+        source: string;
+        models: Array<{ id: string }>;
+      };
+      expect(bedrockJson.source).toBe("live");
+      const bedrockIds = bedrockJson.models.map((m) => m.id);
+      expect(bedrockIds).toEqual([
+        "us.anthropic.claude-sonnet-4-6",
+        "us.amazon.nova-pro-v1:0",
+        "us.deepseek.r1-v1:0",
+      ]);
+
+      const openrouterRes = await fetch(
+        `${baseUrl}/api/settings/models?provider=openrouter`
+      );
+      expect(openrouterRes.status).toBe(200);
+      const openrouterJson = (await openrouterRes.json()) as {
+        source: string;
+        models: Array<{
+          id: string;
+          label: string;
+          description?: string;
+          isFree?: boolean;
+        }>;
+      };
+      expect(openrouterJson.source).toBe("live");
+      expect(openrouterJson.models.map((m) => m.id)).toEqual([
+        "anthropic/claude-sonnet-4.6",
+        "deepseek/deepseek-r1:free",
+      ]);
+      expect(openrouterJson.models[0].description).toContain("200k ctx");
+      expect(openrouterJson.models[0].description).toContain("$3/$15 per 1M");
+      expect(openrouterJson.models[1].isFree).toBe(true);
+      expect(openrouterJson.models[1].label).toContain("(Free)");
+
+      // Cached hit avoids second upstream call; refresh=1 bypasses cache
+      await fetch(`${baseUrl}/api/settings/models?provider=openrouter`);
+      expect(openrouterFetches).toBe(1);
+      await fetch(`${baseUrl}/api/settings/models?provider=openrouter&refresh=1`);
+      expect(openrouterFetches).toBe(2);
+
+      // Upstream discovery failure falls back gracefully to curated catalog
+      const fallbackRes = await fetch(
+        `${baseUrl}/api/settings/models?provider=openai_compatible&baseUrl=${encodeURIComponent("http://localhost:11434/v1")}`
+      );
+      expect(fallbackRes.status).toBe(200);
+      const fallbackJson = (await fallbackRes.json()) as {
+        source: string;
+        warning?: string | null;
+        models: Array<{ id: string }>;
+      };
+      expect(fallbackJson.source).toBe("curated");
+      expect(fallbackJson.warning).toBeTruthy();
+      expect(fallbackJson.models.some((m) => m.id === "llama3.2")).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((e) => (e ? reject(e) : resolve()))
+      );
+      await store.close();
+    }
+  });
+
+  it("blocks unallowed openai_compatible baseUrl on /api/settings/models in cloud mode", async () => {
+    setSsmClientForTests({
+      async send() {
+        return { Parameters: [] };
+      },
+    });
+    const store = await openSqliteDataStore(":memory:");
+    const server = createAppServer({
+      store,
+      env: {
+        SKILLING_CLOUD_MODE: "true",
+        SKILLING_AUTH_MODE: "none",
+      },
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", () => resolve())
+    );
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const blocked = await fetch(
+        `${baseUrl}/api/settings/models?provider=openai_compatible&baseUrl=${encodeURIComponent("https://169.254.169.254/v1")}`
+      );
+      expect(blocked.status).toBe(400);
+      const body = (await blocked.json()) as { error: { code: string } };
+      expect(body.error.code).toBe("UNALLOWED_BASE_URL");
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((e) => (e ? reject(e) : resolve()))
+      );
+      await store.close();
+    }
   });
 });

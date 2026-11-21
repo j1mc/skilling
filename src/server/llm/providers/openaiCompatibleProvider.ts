@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import type { z } from "zod";
+import { OPENROUTER_BASE_URL } from "../../../shared/contracts.js";
 import { isLocalOpenAICompatibleUrl } from "../../settings/settingsRepo.js";
 import { validateCloudOpenAIBaseUrl } from "../../settings/urlAllowlist.js";
 import { parseAndValidateJson } from "../jsonUtils.js";
@@ -12,26 +13,34 @@ import { getOrCreatePooledClient } from "./clientPool.js";
 
 function buildClient(config: ResolvedLLMConfig): OpenAI {
   const cloudMode = config.cloudMode === true || process.env.SKILLING_CLOUD_MODE === "true";
-  let effectiveBaseUrl = config.baseUrl;
+  const isOpenRouter = config.provider === "openrouter";
+  let effectiveBaseUrl =
+    config.baseUrl?.trim() || (isOpenRouter ? OPENROUTER_BASE_URL : "");
   if (cloudMode) {
-    effectiveBaseUrl = validateCloudOpenAIBaseUrl(config.baseUrl, {
+    effectiveBaseUrl = validateCloudOpenAIBaseUrl(effectiveBaseUrl, {
       allowedUrls: config.allowedOpenaiBaseUrls,
       extraAllowedEnv: process.env.OPENAI_ALLOWED_HOSTS,
     });
   }
 
-  const isLocal = !cloudMode && isLocalOpenAICompatibleUrl(effectiveBaseUrl);
+  const isLocal =
+    !cloudMode && !isOpenRouter && isLocalOpenAICompatibleUrl(effectiveBaseUrl);
   const apiKey = config.apiKey?.trim() || (isLocal ? "ollama" : "");
   if (!apiKey) {
-    throw new Error("Missing API key for OpenAI-compatible provider.");
+    throw new Error(
+      isOpenRouter
+        ? "Missing OpenRouter API key."
+        : "Missing API key for OpenAI-compatible provider."
+    );
   }
 
   return getOrCreatePooledClient(
-    ["openai_compatible", effectiveBaseUrl, apiKey],
+    [config.provider, effectiveBaseUrl, apiKey],
     () =>
       new OpenAI({
         apiKey,
         baseURL: effectiveBaseUrl,
+        ...(isOpenRouter ? { defaultHeaders: { "X-Title": "Skilling" } } : {}),
       })
   );
 }

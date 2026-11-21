@@ -7,6 +7,7 @@ import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { HttpError } from "../httpUtils.js";
 
 export interface SsmProviderSecrets {
+  openrouterApiKey?: string;
   geminiApiKey?: string;
   anthropicApiKey?: string;
   openaiApiKey?: string;
@@ -136,7 +137,9 @@ export async function getSsmProviderSecrets(
         if (!value) continue;
 
         const rel = name.startsWith(prefix) ? name.slice(prefix.length) : name;
-        if (rel === "/gemini/api-key") {
+        if (rel === "/openrouter/api-key") {
+          secrets.openrouterApiKey = value;
+        } else if (rel === "/gemini/api-key") {
           secrets.geminiApiKey = value;
         } else if (rel === "/anthropic/api-key") {
           secrets.anthropicApiKey = value;
