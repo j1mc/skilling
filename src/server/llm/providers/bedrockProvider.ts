@@ -42,6 +42,8 @@ let overrideBedrockClient: BedrockClientLike | null = null;
 
 // Memoizes models that reject serviceTier: { type: "flex" } with ValidationException
 const flexUnsupportedModels = new Set<string>();
+// Memoizes models that reject any serviceTier (including { type: "default" })
+const serviceTierUnsupportedModels = new Set<string>();
 // Memoizes models/profiles that reject cachePoint blocks
 const cacheUnsupportedModels = new Set<string>();
 
@@ -77,6 +79,7 @@ export function setBedrockClientForTests(client: BedrockClientLike | null): void
 export function resetBedrockStateForTests(): void {
   overrideBedrockClient = null;
   flexUnsupportedModels.clear();
+  serviceTierUnsupportedModels.clear();
   cacheUnsupportedModels.clear();
 }
 
@@ -197,23 +200,51 @@ function toBedrockMessages(
   return normalized;
 }
 
+function extractValidationMessage(err: unknown): string | null {
+  if (!err || typeof err !== "object") return null;
+  const record = err as {
+    name?: unknown;
+    __type?: unknown;
+    $metadata?: { httpStatusCode?: unknown };
+    message?: unknown;
+  };
+  const name =
+    typeof record.name === "string"
+      ? record.name
+      : err instanceof Error
+        ? err.name
+        : "";
+  const rawType = typeof record.__type === "string" ? record.__type : "";
+  const statusCode =
+    typeof record.$metadata?.httpStatusCode === "number"
+      ? record.$metadata.httpStatusCode
+      : undefined;
+
+  if (
+    name === "ValidationException" ||
+    rawType.includes("ValidationException") ||
+    statusCode === 400
+  ) {
+    return typeof record.message === "string"
+      ? record.message
+      : err instanceof Error
+        ? err.message
+        : String(err);
+  }
+  return null;
+}
+
 function isServiceTierValidationError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const name = err instanceof Error ? err.name : "";
-  const message = err instanceof Error ? err.message : String(err);
-  return (
-    name === "ValidationException" &&
-    /(?:serviceTier|service_tier|flex)/i.test(message)
-  );
+  const message = extractValidationMessage(err);
+  if (!message) return false;
+  return /(?:service[\s_-]*tier|\bflex\b)/i.test(message);
 }
 
 function isCachePointValidationError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const name = err instanceof Error ? err.name : "";
-  const message = err instanceof Error ? err.message : String(err);
-  return (
-    name === "ValidationException" &&
-    /(?:cachePoint|cache_point|ttl|minimum.*token)/i.test(message)
+  const message = extractValidationMessage(err);
+  if (!message) return false;
+  return /(?:cache[\s_-]*point|prompt\s+cach(?:e|ing)|ttl|minimum.*token)/i.test(
+    message
   );
 }
 
@@ -221,6 +252,78 @@ function createNamedBedrockError(name: string, message: string): Error {
   const err = new Error(message);
   err.name = name;
   return err;
+}
+
+type StreamEventChunk = NonNullable<
+  Awaited<ConverseStreamCommandOutput["stream"]>
+> extends AsyncIterable<infer E>
+  ? E
+  : never;
+
+function throwIfStreamErrorEvent(event: StreamEventChunk): void {
+  if (event.internalServerException) {
+    throw createNamedBedrockError(
+      "InternalServerException",
+      event.internalServerException.message ?? "Bedrock internal error"
+    );
+  }
+  if (event.modelStreamErrorException) {
+    throw createNamedBedrockError(
+      "ModelStreamErrorException",
+      event.modelStreamErrorException.message ?? "Bedrock stream error"
+    );
+  }
+  if (event.throttlingException) {
+    throw createNamedBedrockError(
+      "ThrottlingException",
+      event.throttlingException.message ?? "Bedrock throttled"
+    );
+  }
+  if (event.serviceUnavailableException) {
+    throw createNamedBedrockError(
+      "ServiceUnavailableException",
+      event.serviceUnavailableException.message ?? "Bedrock unavailable"
+    );
+  }
+  if (event.validationException) {
+    throw createNamedBedrockError(
+      "ValidationException",
+      event.validationException.message ?? "Bedrock validation error"
+    );
+  }
+}
+
+async function sendWithServiceTierFallback<T>(
+  modelId: string,
+  allowFlex: boolean,
+  sendAttempt: (tier: "flex" | "default" | undefined) => Promise<T>
+): Promise<T> {
+  const tierCandidates: Array<"flex" | "default" | undefined> =
+    serviceTierUnsupportedModels.has(modelId)
+      ? [undefined]
+      : flexUnsupportedModels.has(modelId) || !allowFlex
+        ? ["default", undefined]
+        : ["flex", "default", undefined];
+
+  for (let i = 0; i < tierCandidates.length; i += 1) {
+    const tier = tierCandidates[i];
+    try {
+      return await sendAttempt(tier);
+    } catch (err) {
+      const hasMore = i < tierCandidates.length - 1;
+      if (hasMore && tier !== undefined && isServiceTierValidationError(err)) {
+        if (tier === "flex") {
+          flexUnsupportedModels.add(modelId);
+        } else {
+          flexUnsupportedModels.add(modelId);
+          serviceTierUnsupportedModels.add(modelId);
+        }
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("Unreachable serviceTier fallback state");
 }
 
 function mergeUsage(
@@ -270,57 +373,51 @@ export async function* streamBedrockSocraticTurn(
     title: s.title,
   }));
 
-  const maxToolRounds = 2;
+  const maxToolRounds = 3;
   const totalUsage: LlmTokenUsage = {};
   let fullText = "";
-  let emittedAnyEvent = false;
   let conversationMessages: Message[] = [...historyMessages];
 
   for (let round = 1; round <= maxToolRounds; round += 1) {
-    const cacheMode = resolveBedrockCacheMode(modelId);
-    const cachePoint = buildCachePointBlock(cacheMode);
-    const systemBlocks: SystemContentBlock[] = [
-      { text: SOCRATIC_STATIC_SYSTEM_PROMPT },
-      ...(cachePoint ? [cachePoint] : []),
-      { text: dynamicContext },
-    ];
+    let response: ConverseStreamCommandOutput | undefined;
+    for (let sendAttempt = 0; sendAttempt < 3; sendAttempt += 1) {
+      const cacheMode = resolveBedrockCacheMode(modelId);
+      const cachePoint = buildCachePointBlock(cacheMode);
+      const useDefaultTier = !serviceTierUnsupportedModels.has(modelId);
+      const systemBlocks: SystemContentBlock[] = [
+        { text: SOCRATIC_STATIC_SYSTEM_PROMPT },
+        ...(cachePoint ? [cachePoint] : []),
+        { text: dynamicContext },
+      ];
 
-    let response: ConverseStreamCommandOutput;
-    try {
-      response = (await client.send(
-        new ConverseStreamCommand({
-          modelId,
-          system: systemBlocks,
-          messages: conversationMessages,
-          toolConfig: { tools: SOCRATIC_BEDROCK_TOOLS },
-          inferenceConfig: { maxTokens: 1024 },
-          serviceTier: { type: "default" },
-        }),
-        { abortSignal: input.signal }
-      )) as ConverseStreamCommandOutput;
-    } catch (err) {
-      if (cachePoint && isCachePointValidationError(err) && !emittedAnyEvent) {
-        cacheUnsupportedModels.add(modelId);
+      try {
         response = (await client.send(
           new ConverseStreamCommand({
             modelId,
-            system: [
-              { text: SOCRATIC_STATIC_SYSTEM_PROMPT },
-              { text: dynamicContext },
-            ],
+            system: systemBlocks,
             messages: conversationMessages,
             toolConfig: { tools: SOCRATIC_BEDROCK_TOOLS },
             inferenceConfig: { maxTokens: 1024 },
-            serviceTier: { type: "default" },
+            ...(useDefaultTier ? { serviceTier: { type: "default" } } : {}),
           }),
           { abortSignal: input.signal }
         )) as ConverseStreamCommandOutput;
-      } else {
+        break;
+      } catch (err) {
+        if (cachePoint && isCachePointValidationError(err)) {
+          cacheUnsupportedModels.add(modelId);
+          continue;
+        }
+        if (useDefaultTier && isServiceTierValidationError(err)) {
+          flexUnsupportedModels.add(modelId);
+          serviceTierUnsupportedModels.add(modelId);
+          continue;
+        }
         throw err;
       }
     }
 
-    if (!response.stream) {
+    if (!response?.stream) {
       break;
     }
 
@@ -328,42 +425,14 @@ export async function* streamBedrockSocraticTurn(
       number,
       { toolUseId: string; name: string; inputJson: string }
     >();
-    const assistantContentBlocks: ContentBlock[] = [];
+    const activeTextBlocks = new Map<number, string>();
+    const orderedBlocks = new Map<number, ContentBlock>();
     const roundToolResults: ToolResultBlock[] = [];
     let roundText = "";
     let stopReason = "end_turn";
 
     for await (const event of response.stream) {
-      if (event.internalServerException) {
-        throw createNamedBedrockError(
-          "InternalServerException",
-          event.internalServerException.message ?? "Bedrock internal error"
-        );
-      }
-      if (event.modelStreamErrorException) {
-        throw createNamedBedrockError(
-          "ModelStreamErrorException",
-          event.modelStreamErrorException.message ?? "Bedrock stream error"
-        );
-      }
-      if (event.throttlingException) {
-        throw createNamedBedrockError(
-          "ThrottlingException",
-          event.throttlingException.message ?? "Bedrock throttled"
-        );
-      }
-      if (event.serviceUnavailableException) {
-        throw createNamedBedrockError(
-          "ServiceUnavailableException",
-          event.serviceUnavailableException.message ?? "Bedrock unavailable"
-        );
-      }
-      if (event.validationException) {
-        throw createNamedBedrockError(
-          "ValidationException",
-          event.validationException.message ?? "Bedrock validation error"
-        );
-      }
+      throwIfStreamErrorEvent(event);
 
       if (event.contentBlockStart?.start?.toolUse) {
         const idx = event.contentBlockStart.contentBlockIndex ?? 0;
@@ -377,10 +446,20 @@ export async function* streamBedrockSocraticTurn(
         const idx = event.contentBlockDelta.contentBlockIndex ?? 0;
         const delta = event.contentBlockDelta.delta;
         if (delta.text) {
+          const needsSeparator =
+            round > 1 &&
+            roundText === "" &&
+            fullText.length > 0 &&
+            !/\s$/.test(fullText) &&
+            !/^\s/.test(delta.text);
+          const emittedDelta = needsSeparator ? `\n\n${delta.text}` : delta.text;
           roundText += delta.text;
-          fullText += delta.text;
-          emittedAnyEvent = true;
-          yield { type: "text_delta", delta: delta.text };
+          activeTextBlocks.set(
+            idx,
+            (activeTextBlocks.get(idx) ?? "") + delta.text
+          );
+          fullText += emittedDelta;
+          yield { type: "text_delta", delta: emittedDelta };
         } else if (delta.toolUse?.input !== undefined) {
           const block = activeToolBlocks.get(idx);
           if (block) {
@@ -389,6 +468,13 @@ export async function* streamBedrockSocraticTurn(
         }
       } else if (event.contentBlockStop) {
         const idx = event.contentBlockStop.contentBlockIndex ?? 0;
+        if (activeTextBlocks.has(idx)) {
+          const blockText = activeTextBlocks.get(idx) ?? "";
+          activeTextBlocks.delete(idx);
+          if (blockText.trim().length > 0) {
+            orderedBlocks.set(idx, { text: blockText });
+          }
+        }
         const block = activeToolBlocks.get(idx);
         if (block) {
           activeToolBlocks.delete(idx);
@@ -410,7 +496,7 @@ export async function* streamBedrockSocraticTurn(
                 ? (parsedInput as ToolUseBlock["input"])
                 : {},
           };
-          assistantContentBlocks.push({ toolUse: toolUseBlock });
+          orderedBlocks.set(idx, { toolUse: toolUseBlock });
 
           if (parseFailed) {
             roundToolResults.push({
@@ -428,12 +514,19 @@ export async function* streamBedrockSocraticTurn(
               if (validation.knownSubskills) {
                 knownSubskills = validation.knownSubskills;
               }
-              emittedAnyEvent = true;
               yield validation.statePatch;
               roundToolResults.push({
                 toolUseId: block.toolUseId,
                 status: "success",
-                content: [{ text: JSON.stringify({ ok: true }) }],
+                content: [
+                  {
+                    text: JSON.stringify(
+                      validation.knownSubskills
+                        ? { ok: true, subskills: validation.knownSubskills }
+                        : { ok: true }
+                    ),
+                  },
+                ],
               });
             } else {
               roundToolResults.push({
@@ -451,10 +544,19 @@ export async function* streamBedrockSocraticTurn(
       }
     }
 
+    for (const [idx, blockText] of activeTextBlocks) {
+      if (blockText.trim().length > 0) {
+        orderedBlocks.set(idx, { text: blockText });
+      }
+    }
+    const assistantContentBlocks = [...orderedBlocks.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, block]) => block);
+
     if (
       stopReason === "tool_use" &&
-      roundText.trim() === "" &&
       roundToolResults.length > 0 &&
+      assistantContentBlocks.length > 0 &&
       round < maxToolRounds
     ) {
       conversationMessages = [
@@ -487,41 +589,29 @@ export const bedrockProvider: ProviderAdapter = {
   async *streamText(config: ResolvedLLMConfig, request: ProviderPromptRequest) {
     const client = getBedrockClient();
     const modelId = resolveBedrockModelId(config, request.task ?? "socratic");
-    const response = (await client.send(
-      new ConverseStreamCommand({
-        modelId,
-        system: [{ text: request.systemPrompt }],
-        messages: toBedrockMessages(request.messages),
-        inferenceConfig: {
-          maxTokens: request.maxTokens ?? 1024,
-          temperature: request.temperature,
-        },
-        serviceTier: { type: "default" },
-      }),
-      { abortSignal: request.signal }
+    const response = (await sendWithServiceTierFallback(
+      modelId,
+      false,
+      (tier) =>
+        client.send(
+          new ConverseStreamCommand({
+            modelId,
+            system: [{ text: request.systemPrompt }],
+            messages: toBedrockMessages(request.messages),
+            inferenceConfig: {
+              maxTokens: request.maxTokens ?? 1024,
+              temperature: request.temperature,
+            },
+            ...(tier ? { serviceTier: { type: tier } } : {}),
+          }),
+          { abortSignal: request.signal }
+        )
     )) as ConverseStreamCommandOutput;
 
     if (!response.stream) return;
 
     for await (const event of response.stream) {
-      if (event.internalServerException) {
-        throw createNamedBedrockError(
-          "InternalServerException",
-          event.internalServerException.message ?? "Bedrock internal error"
-        );
-      }
-      if (event.throttlingException) {
-        throw createNamedBedrockError(
-          "ThrottlingException",
-          event.throttlingException.message ?? "Bedrock throttled"
-        );
-      }
-      if (event.serviceUnavailableException) {
-        throw createNamedBedrockError(
-          "ServiceUnavailableException",
-          event.serviceUnavailableException.message ?? "Bedrock unavailable"
-        );
-      }
+      throwIfStreamErrorEvent(event);
       if (event.contentBlockDelta?.delta?.text) {
         yield event.contentBlockDelta.delta.text;
       }
@@ -551,7 +641,7 @@ export const bedrockProvider: ProviderAdapter = {
     const maxTokens =
       request.maxTokens ?? (request.task === "synthesis" ? 3072 : 2048);
 
-    const buildCommand = (tier: "flex" | "default") =>
+    const buildCommand = (tier: "flex" | "default" | undefined) =>
       new ConverseCommand({
         modelId,
         system: [
@@ -565,28 +655,12 @@ export const bedrockProvider: ProviderAdapter = {
           maxTokens,
           temperature: request.temperature ?? 0.2,
         },
-        serviceTier: { type: tier },
+        ...(tier ? { serviceTier: { type: tier } } : {}),
       });
 
-    const preferredTier = flexUnsupportedModels.has(modelId)
-      ? "default"
-      : "flex";
-
-    let response: ConverseCommandOutput;
-    try {
-      response = (await client.send(buildCommand(preferredTier), {
-        abortSignal: request.signal,
-      })) as ConverseCommandOutput;
-    } catch (err) {
-      if (preferredTier === "flex" && isServiceTierValidationError(err)) {
-        flexUnsupportedModels.add(modelId);
-        response = (await client.send(buildCommand("default"), {
-          abortSignal: request.signal,
-        })) as ConverseCommandOutput;
-      } else {
-        throw err;
-      }
-    }
+    const response = (await sendWithServiceTierFallback(modelId, true, (tier) =>
+      client.send(buildCommand(tier), { abortSignal: request.signal })
+    )) as ConverseCommandOutput;
 
     if (response.usage) {
       recordLlmUsage({
@@ -610,14 +684,16 @@ export const bedrockProvider: ProviderAdapter = {
   async ping(config: ResolvedLLMConfig): Promise<{ model: string }> {
     const client = getBedrockClient();
     const modelId = resolveBedrockModelId(config, "ping");
-    await client.send(
-      new ConverseCommand({
-        modelId,
-        messages: [{ role: "user", content: [{ text: "Reply with OK." }] }],
-        inferenceConfig: { maxTokens: 8, temperature: 0 },
-        serviceTier: { type: "default" },
-      }),
-      { abortSignal: AbortSignal.timeout(15_000) }
+    await sendWithServiceTierFallback(modelId, false, (tier) =>
+      client.send(
+        new ConverseCommand({
+          modelId,
+          messages: [{ role: "user", content: [{ text: "Reply with OK." }] }],
+          inferenceConfig: { maxTokens: 8, temperature: 0 },
+          ...(tier ? { serviceTier: { type: tier } } : {}),
+        }),
+        { abortSignal: AbortSignal.timeout(15_000) }
+      )
     );
     return { model: modelId };
   },

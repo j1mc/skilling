@@ -27,6 +27,7 @@ import {
   resetBedrockStateForTests,
   resolveBedrockCacheMode,
   setBedrockClientForTests,
+  streamBedrockSocraticTurn,
 } from "../src/server/llm/providers/bedrockProvider.js";
 import { openaiCompatibleProvider } from "../src/server/llm/providers/openaiCompatibleProvider.js";
 import {
@@ -584,6 +585,245 @@ describe("Bedrock Converse, 1h prompt caching, tool validation & zero-byte failo
     expect(breakerTurn.join("")).toBe("Fallback OK?");
     expect(primaryCalls).toBe(3);
     expect(fallbackCalls).toBe(3);
+  });
+
+  it("omits serviceTier after default tier ValidationException and continues preamble tool_use turns", async () => {
+    const jsonCalls: ConverseCommand[] = [];
+    const pingCalls: ConverseCommand[] = [];
+    const streamCalls: ConverseStreamCommand[] = [];
+    let streamRound = 0;
+
+    setBedrockClientForTests({
+      async send(cmd) {
+        if (cmd instanceof ConverseCommand) {
+          const isPing =
+            cmd.input.messages?.[0]?.content?.[0]?.text === "Reply with OK.";
+          if (isPing) {
+            pingCalls.push(cmd);
+            if (cmd.input.serviceTier) {
+              const err = new Error(
+                "The provided service tier is not supported for this model."
+              );
+              err.name = "ValidationException";
+              throw err;
+            }
+            return {
+              output: {
+                message: { role: "assistant", content: [{ text: "OK" }] },
+              },
+            } as never;
+          }
+
+          jsonCalls.push(cmd);
+          if (cmd.input.serviceTier) {
+            const err = new Error(
+              "The provided service tier is not supported for this model."
+            );
+            err.name = "ValidationException";
+            throw err;
+          }
+          return {
+            output: {
+              message: {
+                role: "assistant",
+                content: [{ text: '{"ok":true}' }],
+              },
+            },
+            usage: { inputTokens: 20, outputTokens: 5, totalTokens: 25 },
+          } as never;
+        }
+
+        if (cmd instanceof ConverseStreamCommand) {
+          streamCalls.push(cmd);
+          streamRound += 1;
+          if (streamRound === 1) {
+            async function* round1Events() {
+              yield {
+                contentBlockDelta: {
+                  contentBlockIndex: 0,
+                  delta: { text: "Noted. Let me set up your skill map now." },
+                },
+              };
+              yield { contentBlockStop: { contentBlockIndex: 0 } };
+              yield {
+                contentBlockStart: {
+                  contentBlockIndex: 1,
+                  start: {
+                    toolUse: {
+                      toolUseId: "tu-map-1",
+                      name: "set_skill_map",
+                    },
+                  },
+                },
+              };
+              yield {
+                contentBlockDelta: {
+                  contentBlockIndex: 1,
+                  delta: {
+                    toolUse: {
+                      input:
+                        '{"subskills":[{"title":"Routing & gateways","level":2}]}',
+                    },
+                  },
+                },
+              };
+              yield { contentBlockStop: { contentBlockIndex: 1 } };
+              yield { messageStop: { stopReason: "tool_use" } };
+            }
+            return { stream: round1Events() } as never;
+          }
+
+          if (streamRound === 2) {
+            const lastMsg = cmd.input.messages?.[cmd.input.messages.length - 1];
+            const toolResultText =
+              lastMsg?.content?.[0]?.toolResult?.content?.[0]?.text ?? "{}";
+            const parsedResult = JSON.parse(toolResultText) as {
+              subskills?: Array<{ id: string; title: string }>;
+            };
+            const generatedId = parsedResult.subskills?.[0]?.id ?? "missing";
+
+            async function* round2Events() {
+              yield {
+                contentBlockStart: {
+                  contentBlockIndex: 0,
+                  start: {
+                    toolUse: {
+                      toolUseId: "tu-phase-2",
+                      name: "set_tutor_phase",
+                    },
+                  },
+                },
+              };
+              yield {
+                contentBlockDelta: {
+                  contentBlockIndex: 0,
+                  delta: {
+                    toolUse: {
+                      input: JSON.stringify({
+                        tutorPhase: "teaching",
+                        currentSubskillId: generatedId,
+                      }),
+                    },
+                  },
+                },
+              };
+              yield { contentBlockStop: { contentBlockIndex: 0 } };
+              yield { messageStop: { stopReason: "tool_use" } };
+            }
+            return { stream: round2Events() } as never;
+          }
+
+          async function* round3Events() {
+            yield {
+              contentBlockDelta: {
+                contentBlockIndex: 0,
+                delta: { text: "What does route metric 100 change?" },
+              },
+            };
+            yield { contentBlockStop: { contentBlockIndex: 0 } };
+            yield { messageStop: { stopReason: "end_turn" } };
+          }
+          return { stream: round3Events() } as never;
+        }
+
+        throw new Error("Unexpected command");
+      },
+    });
+
+    const { z } = await import("zod");
+    const jsonSchema = z.object({ ok: z.boolean() });
+    const jsonModelConfig = {
+      provider: "bedrock" as const,
+      model: "us.amazon.nova-lite-v1:0",
+      baseUrl: "",
+      cloudMode: true,
+      bedrockConfigured: true,
+    };
+
+    // 1. generateJson falls back flex -> default -> undefined and memoizes unsupported serviceTier
+    const firstJson = await bedrockProvider.generateJson(
+      jsonModelConfig,
+      {
+        systemPrompt: "Return ok",
+        messages: [{ role: "user", content: "go" }],
+        task: "extraction",
+      },
+      jsonSchema
+    );
+    expect(firstJson).toEqual({ ok: true });
+    expect(jsonCalls).toHaveLength(3);
+    expect(jsonCalls[0]?.input.serviceTier).toEqual({ type: "flex" });
+    expect(jsonCalls[1]?.input.serviceTier).toEqual({ type: "default" });
+    expect(jsonCalls[2]?.input.serviceTier).toBeUndefined();
+
+    const secondJson = await bedrockProvider.generateJson(
+      jsonModelConfig,
+      {
+        systemPrompt: "Return ok again",
+        messages: [{ role: "user", content: "go" }],
+        task: "extraction",
+      },
+      jsonSchema
+    );
+    expect(secondJson).toEqual({ ok: true });
+    expect(jsonCalls).toHaveLength(4);
+    expect(jsonCalls[3]?.input.serviceTier).toBeUndefined();
+
+    // 2. ping falls back default -> undefined on service tier ValidationException
+    const pingRes = await bedrockProvider.ping({
+      provider: "bedrock",
+      model: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      baseUrl: "",
+      cloudMode: true,
+      bedrockConfigured: true,
+    });
+    expect(pingRes.model).toBe("us.anthropic.claude-haiku-4-5-20251001-v1:0");
+    expect(pingCalls).toHaveLength(2);
+    expect(pingCalls[0]?.input.serviceTier).toEqual({ type: "default" });
+    expect(pingCalls[1]?.input.serviceTier).toBeUndefined();
+
+    // 3. streamBedrockSocraticTurn continues across preamble + set_skill_map -> set_tutor_phase -> question
+    const socraticEvents = [];
+    for await (const ev of streamBedrockSocraticTurn(
+      {
+        provider: "bedrock",
+        model: "us.anthropic.claude-sonnet-4-6",
+        baseUrl: "",
+        cloudMode: true,
+        bedrockConfigured: true,
+      },
+      {
+        topicTitle: "Linux Networking",
+        topicDescription: "",
+        targetLevel: 4,
+        tutorPhase: "diagnostic",
+        difficultyBias: 0,
+        subskills: [],
+        openMisconceptions: [],
+        history: [],
+        userMessage: "I don't know that answer.",
+      }
+    )) {
+      socraticEvents.push(ev);
+    }
+
+    expect(streamCalls).toHaveLength(3);
+    const skillPatch = socraticEvents.find(
+      (e) => e.type === "state_patch" && Boolean(e.subskills)
+    );
+    const phasePatch = socraticEvents.find(
+      (e) => e.type === "state_patch" && e.tutorPhase === "teaching"
+    );
+    expect(skillPatch?.type === "state_patch" && skillPatch.subskills?.[0]?.title).toBe(
+      "Routing & gateways"
+    );
+    expect(phasePatch?.type === "state_patch" && phasePatch.currentSubskillId).toBe(
+      skillPatch?.type === "state_patch" ? skillPatch.subskills?.[0]?.id : undefined
+    );
+    const doneEvent = socraticEvents.find((e) => e.type === "done");
+    expect(doneEvent?.type === "done" && doneEvent.fullText).toBe(
+      "Noted. Let me set up your skill map now.\n\nWhat does route metric 100 change?"
+    );
   });
 });
 
