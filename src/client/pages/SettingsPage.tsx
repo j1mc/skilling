@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Divider } from "@astryxdesign/core/Divider";
@@ -33,8 +34,10 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useToast } from "@astryxdesign/core/Toast";
 import {
+  AstryxThemeSlugSchema,
   DEFAULT_MODELS_BY_PROVIDER,
   DEFAULT_OPENAI_BASE_URL,
+  type AstryxThemeSlug,
   type ColorMode,
   type LLMProviderId,
   type ModelOptionDto,
@@ -43,7 +46,6 @@ import {
   type RetentionPreset,
   type TestLLMResult,
 } from "../../shared/contracts.js";
-import { themes } from "../../../astryx-themes.js";
 import {
   listProviderModels,
   testLLMConnection,
@@ -54,6 +56,10 @@ import {
   type GuideTabId,
 } from "../components/ModelSetupGuideDrawer.js";
 import { useWorkspace } from "../state/WorkspaceContext.js";
+import {
+  buildThemeSelectorOptions,
+  isDarkOnlyTheme,
+} from "../themeCatalog.js";
 
 type SettingsSection = "ai" | "retention" | "appearance";
 
@@ -302,12 +308,20 @@ function ModelPickerField({
 
 export function SettingsPage() {
   const isNarrow = useMediaQuery("(max-width: 768px)");
-  const { settings, applySettings } = useWorkspace();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { settings, applySettings, setAppearance } = useWorkspace();
   const toast = useToast();
 
   const isCloud = settings?.cloudMode === true;
 
-  const [activeSection, setActiveSection] = useState<SettingsSection>("ai");
+  const sectionParam = searchParams.get("section");
+  const [activeSection, setActiveSection] = useState<SettingsSection>(
+    sectionParam === "ai" ||
+      sectionParam === "retention" ||
+      sectionParam === "appearance"
+      ? sectionParam
+      : "ai"
+  );
   const [llmProvider, setLlmProvider] = useState<LLMProviderId>("gemini");
   const [llmModel, setLlmModel] = useState(DEFAULT_MODELS_BY_PROVIDER.gemini);
   const [fallbackProvider, setFallbackProvider] = useState<"none" | LLMProviderId>(
@@ -318,8 +332,25 @@ export function SettingsPage() {
   const [retentionPreset, setRetentionPreset] =
     useState<RetentionPreset>("standard");
   const [autoCommitCards, setAutoCommitCards] = useState(false);
-  const [themeSlug, setThemeSlug] = useState("neutral");
+  const [themeSlug, setThemeSlug] = useState<AstryxThemeSlug>("neutral");
   const [colorMode, setColorMode] = useState<ColorMode>("system");
+
+  useEffect(() => {
+    if (
+      sectionParam === "ai" ||
+      sectionParam === "retention" ||
+      sectionParam === "appearance"
+    ) {
+      setActiveSection(sectionParam);
+    }
+  }, [sectionParam]);
+
+  function selectSection(next: SettingsSection) {
+    setActiveSection(next);
+    if (searchParams.has("section")) {
+      setSearchParams({ section: next }, { replace: true });
+    }
+  }
 
   const [openrouterKeyInput, setOpenrouterKeyInput] = useState("");
   const [geminiKeyInput, setGeminiKeyInput] = useState("");
@@ -647,10 +678,35 @@ export function SettingsPage() {
     llmProvider === "openai_compatible" ||
     fallbackProvider === "openai_compatible";
 
-  const themeOptions = Object.keys(themes).map((slug) => ({
-    value: slug,
-    label: slug.charAt(0).toUpperCase() + slug.slice(1),
-  }));
+  const themeOptions = useMemo(() => buildThemeSelectorOptions(), []);
+
+  function handleThemeChange(nextValue: string) {
+    const parsed = AstryxThemeSlugSchema.safeParse(nextValue);
+    if (!parsed.success) return;
+    const nextSlug = parsed.data;
+    setThemeSlug(nextSlug);
+    setAppearance({ themeSlug: nextSlug });
+    void updateSettings({ themeSlug: nextSlug }).catch((err) => {
+      toast({
+        type: "error",
+        body: err instanceof Error ? err.message : "Failed to save theme",
+        uniqueID: "settings-theme-save-error",
+      });
+    });
+  }
+
+  function handleColorModeChange(nextValue: string) {
+    const nextMode = nextValue as ColorMode;
+    setColorMode(nextMode);
+    setAppearance({ colorMode: nextMode });
+    void updateSettings({ colorMode: nextMode }).catch((err) => {
+      toast({
+        type: "error",
+        body: err instanceof Error ? err.message : "Failed to save color mode",
+        uniqueID: "settings-colormode-save-error",
+      });
+    });
+  }
 
   const cloudCredentialRows: Array<{
     id: string;
@@ -784,7 +840,7 @@ export function SettingsPage() {
                     itemKey={sec.id}
                     label={sec.label}
                     isSelected={activeSection === sec.id}
-                    onClick={() => setActiveSection(sec.id)}
+                    onClick={() => selectSection(sec.id)}
                   />
                 ))}
               </List>
@@ -797,7 +853,7 @@ export function SettingsPage() {
               {isNarrow ? (
                 <TabList
                   value={activeSection}
-                  onChange={(val) => setActiveSection(val as SettingsSection)}
+                  onChange={(val) => selectSection(val as SettingsSection)}
                   hasDivider
                 >
                   {SECTIONS.map((sec) => (
@@ -1135,19 +1191,27 @@ export function SettingsPage() {
                       <SegmentedControl
                         label="Color mode"
                         value={colorMode}
-                        onChange={(val) => setColorMode(val as ColorMode)}
+                        onChange={handleColorModeChange}
                       >
                         <SegmentedControlItem value="system" label="System" />
                         <SegmentedControlItem value="light" label="Light" />
                         <SegmentedControlItem value="dark" label="Dark" />
                       </SegmentedControl>
+                      {isDarkOnlyTheme(themeSlug) ? (
+                        <Text type="supporting" color="secondary">
+                          Gothic uses a dark-only palette. Your preferred color
+                          mode is saved and applies when switching to other
+                          themes.
+                        </Text>
+                      ) : null}
                     </VStack>
 
                     <Selector
                       label="Astryx theme"
+                      description="Choose from the official Astryx theme collection. Changes apply immediately."
                       options={themeOptions}
                       value={themeSlug}
-                      onChange={setThemeSlug}
+                      onChange={handleThemeChange}
                       width="100%"
                     />
                   </VStack>

@@ -15,6 +15,18 @@ export type RetentionPreset = z.infer<typeof RetentionPresetSchema>;
 export const ColorModeSchema = z.enum(["system", "light", "dark"]);
 export type ColorMode = z.infer<typeof ColorModeSchema>;
 
+export const ASTRYX_THEME_SLUGS = [
+  "neutral",
+  "stone",
+  "gothic",
+  "matcha",
+  "y2k",
+  "butter",
+  "chocolate",
+] as const;
+export const AstryxThemeSlugSchema = z.enum(ASTRYX_THEME_SLUGS);
+export type AstryxThemeSlug = z.infer<typeof AstryxThemeSlugSchema>;
+
 export const TutorPhaseSchema = z.enum([
   "intent_guard",
   "diagnostic",
@@ -118,7 +130,7 @@ export const PublicSettingsSchema = z.object({
   allowedOpenaiBaseUrls: z.array(z.string()),
   retentionPreset: RetentionPresetSchema,
   autoCommitCards: z.boolean().default(false),
-  themeSlug: z.string(),
+  themeSlug: AstryxThemeSlugSchema,
   colorMode: ColorModeSchema,
   keys: z.object({
     bedrock: ProviderKeyStatusSchema,
@@ -141,7 +153,7 @@ export const UpdateSettingsInputSchema = z.object({
   openaiBaseUrl: z.string().trim().max(500).optional(),
   retentionPreset: RetentionPresetSchema.optional(),
   autoCommitCards: z.boolean().optional(),
-  themeSlug: z.string().trim().min(1).max(64).optional(),
+  themeSlug: AstryxThemeSlugSchema.optional(),
   colorMode: ColorModeSchema.optional(),
   apiKeys: z
     .object({

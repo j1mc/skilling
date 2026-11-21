@@ -1,11 +1,13 @@
 import type Database from "better-sqlite3";
 import {
+  AstryxThemeSlugSchema,
   ColorModeSchema,
   DEFAULT_MODELS_BY_PROVIDER,
   DEFAULT_OPENAI_BASE_URL,
   LLMProviderIdSchema,
   OPENROUTER_BASE_URL,
   RetentionPresetSchema,
+  type AstryxThemeSlug,
   type ColorMode,
   type LLMProviderId,
   type ProviderKeyStatus,
@@ -267,9 +269,11 @@ function resolveColorMode(map: Map<string, string>): ColorMode {
   return parsed.success ? parsed.data : "system";
 }
 
-function resolveThemeSlug(map: Map<string, string>): string {
-  const val = map.get(SETTING_KEYS.themeSlug)?.trim();
-  return val || "neutral";
+function resolveThemeSlug(map: Map<string, string>): AstryxThemeSlug {
+  const parsed = AstryxThemeSlugSchema.safeParse(
+    map.get(SETTING_KEYS.themeSlug)?.trim()
+  );
+  return parsed.success ? parsed.data : "neutral";
 }
 
 function buildPublicSettingsFromMap(
@@ -439,7 +443,7 @@ function buildSettingsUpdates(
   if (input.themeSlug !== undefined) {
     updates.push({
       key: SETTING_KEYS.themeSlug,
-      value: input.themeSlug.trim(),
+      value: input.themeSlug,
     });
   }
   if (input.colorMode !== undefined) {

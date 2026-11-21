@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { defaultThemeSlug, themes } from "../astryx-themes.js";
+import {
+  buildThemeSelectorOptions,
+  resolveEffectiveColorMode,
+  resolveThemeDefinition,
+} from "../src/client/themeCatalog.js";
 import { openDatabase } from "../src/server/db/connection.js";
 import {
   getPublicSettings,
@@ -6,6 +12,10 @@ import {
   resolveRuntimeLLMConfig,
   updateSettings,
 } from "../src/server/settings/settingsRepo.js";
+import {
+  ASTRYX_THEME_SLUGS,
+  UpdateSettingsInputSchema,
+} from "../src/shared/contracts.js";
 
 describe("SQLite migrations & FTS5 triggers", () => {
   it("creates all required schema tables and keeps kb_search_fts synchronized", () => {
@@ -204,6 +214,68 @@ describe("Settings precedence & secret masking", () => {
         source: "env",
         hint: "...4321",
       });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("Astryx themes registry & settings persistence", () => {
+  it("registers all official Astryx themes and resolves their definitions", () => {
+    expect(defaultThemeSlug).toBe("neutral");
+    const keys = Object.keys(themes);
+    for (const slug of ASTRYX_THEME_SLUGS) {
+      expect(keys).toContain(slug);
+      const resolved = resolveThemeDefinition(slug);
+      expect(resolved.name).toBe(slug);
+    }
+  });
+
+  it("builds theme selector options with accurate labels and descriptions", () => {
+    const options = buildThemeSelectorOptions();
+    expect(options).toHaveLength(ASTRYX_THEME_SLUGS.length);
+    expect(options.map((opt) => opt.value)).toEqual([...ASTRYX_THEME_SLUGS]);
+
+    const y2kOption = options.find((opt) => opt.value === "y2k");
+    expect(y2kOption?.label).toBe("Y2K");
+
+    for (const opt of options) {
+      expect(typeof opt.description).toBe("string");
+      expect(String(opt.description).trim().length).toBeGreaterThan(0);
+    }
+  });
+
+  it("forces dark color mode for gothic while preserving modes for other themes", () => {
+    expect(resolveEffectiveColorMode("gothic", "light")).toBe("dark");
+    expect(resolveEffectiveColorMode("gothic", "system")).toBe("dark");
+    expect(resolveEffectiveColorMode("gothic", "dark")).toBe("dark");
+
+    for (const slug of ASTRYX_THEME_SLUGS) {
+      if (slug === "gothic") continue;
+      expect(resolveEffectiveColorMode(slug, "light")).toBe("light");
+      expect(resolveEffectiveColorMode(slug, "dark")).toBe("dark");
+      expect(resolveEffectiveColorMode(slug, "system")).toBe("system");
+    }
+  });
+
+  it("round-trips every official themeSlug and normalizes unknown values to neutral", () => {
+    expect(UpdateSettingsInputSchema.safeParse({ themeSlug: "nonexistent" }).success).toBe(
+      false
+    );
+
+    const db = openDatabase(":memory:");
+    try {
+      for (const slug of ASTRYX_THEME_SLUGS) {
+        const updated = updateSettings(db, { themeSlug: slug });
+        expect(updated.themeSlug).toBe(slug);
+        expect(getPublicSettings(db).themeSlug).toBe(slug);
+      }
+
+      db.prepare(
+        "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES ('theme_slug', ?, ?)"
+      ).run(JSON.stringify("nonexistent-legacy-theme"), new Date().toISOString());
+
+      expect(getPublicSettings(db).themeSlug).toBe("neutral");
     } finally {
       db.close();
     }

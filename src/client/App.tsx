@@ -15,9 +15,8 @@ import {
   useLocation,
 } from "react-router-dom";
 import { LinkProvider } from "@astryxdesign/core/Link";
-import { Theme, type DefinedTheme } from "@astryxdesign/core/theme";
+import { Theme } from "@astryxdesign/core/theme";
 import { ToastViewport } from "@astryxdesign/core/Toast";
-import { defaultThemeSlug, themes } from "../../astryx-themes.js";
 import {
   getValidAccessToken,
   isCognitoAuthEnabled,
@@ -39,6 +38,11 @@ import { SettingsPage } from "./pages/SettingsPage.js";
 import { SocraticStudioPage } from "./pages/SocraticStudioPage.js";
 import { AppShellFrame } from "./shell/AppShellFrame.js";
 import { useWorkspace, WorkspaceProvider } from "./state/WorkspaceContext.js";
+import {
+  readCachedAppearance,
+  resolveEffectiveColorMode,
+  resolveThemeDefinition,
+} from "./themeCatalog.js";
 
 type RouterLinkProps = Omit<ComponentProps<typeof Link>, "to"> & {
   href?: string;
@@ -52,15 +56,12 @@ const RouterLink = forwardRef<HTMLAnchorElement, RouterLinkProps>(
 );
 
 function ThemedRoutes() {
-  const { settings } = useWorkspace();
-  const themeRegistry = themes as Record<string, DefinedTheme>;
-  const activeSlug = settings?.themeSlug ?? defaultThemeSlug;
-  const activeTheme =
-    themeRegistry[activeSlug] ?? themeRegistry[defaultThemeSlug];
-  const colorMode = settings?.colorMode ?? "system";
+  const { themeSlug, colorMode } = useWorkspace();
+  const activeTheme = resolveThemeDefinition(themeSlug);
+  const effectiveMode = resolveEffectiveColorMode(themeSlug, colorMode);
 
   return (
-    <Theme theme={activeTheme} mode={colorMode}>
+    <Theme theme={activeTheme} mode={effectiveMode}>
       <ToastViewport position="bottomEnd" maxVisible={3}>
         <AppShellFrame>
           <Routes>
@@ -191,12 +192,16 @@ function AuthBoundary() {
     location.search,
   ]);
 
-  const themeRegistry = themes as Record<string, DefinedTheme>;
-  const defaultTheme = themeRegistry[defaultThemeSlug];
+  const cachedAppearance = readCachedAppearance();
+  const cachedTheme = resolveThemeDefinition(cachedAppearance.themeSlug);
+  const cachedMode = resolveEffectiveColorMode(
+    cachedAppearance.themeSlug,
+    cachedAppearance.colorMode
+  );
 
   if (isCallbackRoute) {
     return (
-      <Theme theme={defaultTheme} mode="system">
+      <Theme theme={cachedTheme} mode={cachedMode}>
         <ToastViewport position="bottomEnd" maxVisible={3}>
           <AuthCallbackPage
             onAuthenticated={() => {
@@ -213,7 +218,7 @@ function AuthBoundary() {
 
   if (cognitoEnabled && authStatus !== "authenticated") {
     return (
-      <Theme theme={defaultTheme} mode="system">
+      <Theme theme={cachedTheme} mode={cachedMode}>
         <ToastViewport position="bottomEnd" maxVisible={3}>
           <CognitoAuthGateView
             status={authStatus}

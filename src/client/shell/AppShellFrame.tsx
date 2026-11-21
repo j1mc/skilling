@@ -96,7 +96,28 @@ export function AppShellFrame({ children }: { children: ReactNode }) {
       {
         id: "/settings",
         label: "Settings — AI Provider & Retention",
-        auxiliaryData: { group: "Navigation", aliases: ["api", "bedrock", "gemini", "claude", "ollama", "theme"] },
+        auxiliaryData: { group: "Navigation", aliases: ["api", "bedrock", "gemini", "claude", "ollama"] },
+      },
+      {
+        id: "/settings?section=appearance",
+        label: "Settings — Appearance & Themes",
+        auxiliaryData: {
+          group: "Navigation",
+          aliases: [
+            "theme",
+            "themes",
+            "appearance",
+            "dark mode",
+            "light mode",
+            "neutral",
+            "stone",
+            "gothic",
+            "matcha",
+            "y2k",
+            "butter",
+            "chocolate",
+          ],
+        },
       },
       ...recentTopics.map((topic) => ({
         id: `/learn/${topic.id}`,
