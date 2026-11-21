@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import {
   AstryxThemeSlugSchema,
   ColorModeSchema,
+  DEFAULT_BEDROCK_EXTRACTION_MODEL,
   DEFAULT_MODELS_BY_PROVIDER,
   DEFAULT_OPENAI_BASE_URL,
   LLMProviderIdSchema,
@@ -565,7 +566,9 @@ function buildRuntimeLLMConfigFromMap(
       if (modelExtraction) {
         model = modelExtraction;
       } else if (provider === "bedrock") {
-        model = "us.amazon.nova-lite-v1:0";
+        model =
+          env.BEDROCK_PROFILE_EXTRACTION_TARGET_MODEL?.trim() ||
+          DEFAULT_BEDROCK_EXTRACTION_MODEL;
       }
     } else if (task === "synthesis" && modelSynthesis) {
       model = modelSynthesis;

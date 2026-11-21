@@ -39,6 +39,7 @@ import type {
   FlashcardWithContextRecord,
   KbSectionRecord,
 } from "./db/types.js";
+import { buildExtractionTranscript } from "./flashcards/extractionQuality.js";
 import {
   meetsRetentionPreset,
   previewFsrsIntervals,
@@ -729,10 +730,16 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
 
             const candidates = await llmService.extractFlashcardsFromSession({
               topicTitle: topic.title,
-              subskills: subskills.map((s) => ({ id: s.id, title: s.title })),
-              transcript: newMessages.map((m) => ({
-                role: m.role,
-                content: m.content,
+              subskills: subskills.map((s) => ({
+                id: s.id,
+                title: s.title,
+                level: s.level,
+              })),
+              transcript: buildExtractionTranscript(newMessages),
+              misconceptions: misconceptions.map((m) => ({
+                subskillId: m.subskillId,
+                description: m.description,
+                resolved: m.resolved,
               })),
               existingFronts: existingCards.map((c) => c.front),
             });

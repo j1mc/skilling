@@ -114,7 +114,7 @@ describe("Skilling CDK stacks & CloudFront SPA rewrite", () => {
       "SkillingBackupBucket",
       "SkillingSocraticProfile",
       "SkillingSynthesisProfile",
-      "SkillingExtractionProfile",
+      "SkillingExtractionV2Profile",
     ]) {
       expect(statefulJson.Resources[logicalId]).toBeDefined();
     }

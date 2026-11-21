@@ -20,7 +20,21 @@ Skilling supports five top-level AI providers across **AWS Cloud Mode** and **Lo
    - Use **Refresh models** (`?refresh=1`) to bypass the 10-minute server-side catalog cache (`600s` TTL).
 2. **Automatic Fallback & Task Routing:**
    - **Zero-byte failover:** When a **Fallback provider** + **Fallback model** is configured, Skilling fails over automatically before the first streamed token if the primary provider throttles, times out (`12s` TTFB), or trips the 3-failure circuit breaker (`60s` cooldown).
-   - **Bedrock task defaults:** On Bedrock, flashcard extraction automatically uses `us.amazon.nova-lite-v1:0` (unless `LLM_MODEL_EXTRACTION` is set), while Socratic tutoring and KB synthesis use your selected model. When default models are active, requests route through cost-tagged application inference profiles (`skilling-socratic`, `skilling-synthesis`, `skilling-extraction`).
+   - **Bedrock task defaults:** On Bedrock, flashcard extraction defaults to `us.anthropic.claude-sonnet-4-6` (unless the **Extraction model** setting or `LLM_MODEL_EXTRACTION` is set), while Socratic tutoring and KB synthesis use your selected model. When default models are active, requests route through cost-tagged application inference profiles (`skilling-socratic`, `skilling-synthesis`, `skilling-extraction-v2`).
+
+---
+
+## How Session Flashcards Are Extracted
+
+**End Session & Extract Cards** sends the session transcript to the extraction model with:
+
+- **Labelled speakers:** tutor vs. learner turns, so the learner's words are never treated as the answer key.
+- **The tutor's live verdict on every learner reply** (`passed`, `failed`, `misconception_flagged`, `no_attempt`, `unassessed`), taken from the skill-check and misconception patches the tutor recorded during the session.
+- **Recorded misconceptions** and each subskill's current level.
+
+The extractor writes every card back as the correct expert answer. Wrong or "I don't know" replies become cards whose back is the correction. Each card also reports an `answerBasis` and a `confidence` score. Before cards are saved, `src/server/flashcards/extractionQuality.ts` drops cards with confidence below `0.6`, non-answer backs, backs that restate a learner reply graded wrong, and duplicate fronts.
+
+Because extraction writes answers from the model's own knowledge, use a strong model (Sonnet tier) for it. Small models such as Nova Lite tend to produce confidently wrong cards.
 
 ---
 

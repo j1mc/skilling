@@ -174,7 +174,7 @@ export function resolveSkillingConfig(scope: IConstruct): SkillingInfraConfig {
     bedrockExtractionModel: readRequiredString(
       scope,
       "skilling:bedrockExtractionModel",
-      "us.amazon.nova-lite-v1:0"
+      "us.anthropic.claude-sonnet-4-6"
     ),
     allowedCognitoSub: readOptionalString(scope, "skilling:allowedCognitoSub"),
     originVerifySecret: readOptionalString(scope, "skilling:originVerifySecret"),

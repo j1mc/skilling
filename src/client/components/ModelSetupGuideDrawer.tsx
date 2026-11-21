@@ -173,9 +173,11 @@ export function ModelSetupGuideDrawer({
                       enables automatic failover before the first streamed token
                       if the primary provider throttles, times out (12s TTFB),
                       or trips the 3-failure circuit breaker (60s cooldown). On
-                      Bedrock, flashcard extraction automatically uses{" "}
-                      <Code size="inherit">us.amazon.nova-lite-v1:0</Code>{" "}
-                      unless overridden by{" "}
+                      Bedrock, flashcard extraction defaults to{" "}
+                      <Code size="inherit">us.anthropic.claude-sonnet-4-6</Code>{" "}
+                      (it writes corrected answers, so it needs a strong
+                      model) unless overridden by the Extraction model
+                      setting or{" "}
                       <Code size="inherit">LLM_MODEL_EXTRACTION</Code>.
                     </Text>
                   </VStack>

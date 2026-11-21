@@ -87,20 +87,55 @@ export type SocraticStreamEvent =
     }
   | { type: "done"; fullText: string; usage?: LlmTokenUsage };
 
+/**
+ * The tutor's live verdict on a learner reply, derived from the state
+ * patches on the assistant turn that responded to it.
+ */
+export type LearnerAnswerAssessment =
+  | "passed"
+  | "failed"
+  | "misconception_flagged"
+  | "no_attempt"
+  | "unassessed";
+
+export interface ExtractionTranscriptTurn extends ChatTurnMessage {
+  /** Only set on learner (role "user") turns. */
+  assessment?: LearnerAnswerAssessment;
+}
+
 export interface FlashcardExtractionInput {
   topicTitle: string;
-  subskills: Array<{ id: string; title: string }>;
-  transcript: ChatTurnMessage[];
+  subskills: Array<{ id: string; title: string; level?: number }>;
+  transcript: ExtractionTranscriptTurn[];
   existingFronts: string[];
+  misconceptions?: Array<{
+    subskillId: string;
+    description: string;
+    resolved: boolean;
+  }>;
   configOverride?: ResolvedLLMConfig;
   signal?: AbortSignal;
 }
+
+/**
+ * Where a card's back came from. "learner_correct" means the learner's
+ * reply was verified correct; "corrected_from_learner" means the learner
+ * was wrong or did not know and the back is the corrected answer.
+ */
+export type CardAnswerBasis =
+  | "tutor_explained"
+  | "learner_correct"
+  | "corrected_from_learner"
+  | "model_knowledge";
 
 export interface CandidateFlashcard {
   subskillId: string;
   cardType: CardType;
   front: string;
   back: string;
+  answerBasis?: CardAnswerBasis;
+  /** Extractor's 0-1 confidence that the back is correct and complete. */
+  confidence?: number;
 }
 
 export interface KnowledgeSynthesisInput {

@@ -307,6 +307,7 @@ export class SkillingAppStack extends Stack {
       BEDROCK_PROFILE_SOCRATIC_TARGET_MODEL: config.bedrockSocraticModel,
       BEDROCK_PROFILE_SYNTHESIS_ARN: stateful.synthesisProfileArn,
       BEDROCK_PROFILE_EXTRACTION_ARN: stateful.extractionProfileArn,
+      BEDROCK_PROFILE_EXTRACTION_TARGET_MODEL: config.bedrockExtractionModel,
       SSM_PROVIDER_PATH_PREFIX: "/skilling/prod/providers",
       SSM_CACHE_TTL_MS: "600000",
       SSM_CIRCUIT_BREAKER_PARAM: SSM_CIRCUIT_BREAKER_PARAM,

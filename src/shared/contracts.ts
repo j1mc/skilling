@@ -90,6 +90,14 @@ export const DEFAULT_MODELS_BY_PROVIDER: Record<LLMProviderId, string> = {
   openai_compatible: "gpt-4.1",
 };
 
+/**
+ * Default Bedrock model for end-of-session flashcard extraction when no
+ * per-task override is set. Extraction writes corrected answers from the
+ * model's own knowledge, so it uses the same Sonnet tier as the tutor.
+ */
+export const DEFAULT_BEDROCK_EXTRACTION_MODEL =
+  "us.anthropic.claude-sonnet-4-6";
+
 export const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
 
 export const ModelOptionDtoSchema = z.object({

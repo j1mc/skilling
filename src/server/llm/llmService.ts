@@ -7,6 +7,11 @@ import {
 import { HttpError } from "../httpUtils.js";
 import { isProviderConfigured } from "../settings/settingsRepo.js";
 import { assertSpendCircuitClosed } from "../settings/ssmSecretsCache.js";
+import { filterExtractedCards } from "../flashcards/extractionQuality.js";
+import {
+  buildExtractionSystemPrompt,
+  buildExtractionUserPayload,
+} from "./extractionPrompt.js";
 import { formatProviderError } from "./jsonUtils.js";
 import { anthropicProvider } from "./providers/anthropicProvider.js";
 import {
@@ -190,6 +195,21 @@ const CandidateFlashcardsEnvelopeSchema = z.object({
       cardType: CardTypeSchema,
       front: z.string().min(1),
       back: z.string().min(1),
+      answerBasis: z
+        .enum([
+          "tutor_explained",
+          "learner_correct",
+          "corrected_from_learner",
+          "model_knowledge",
+        ])
+        .optional()
+        .catch(undefined),
+      confidence: z.coerce
+        .number()
+        .min(0)
+        .max(1)
+        .optional()
+        .catch(undefined),
     })
   ),
 });
@@ -511,17 +531,8 @@ export function createLLMService(
           ? primaryConfig.fallbackConfig
           : undefined;
 
-      const systemPrompt = [
-        `Extract concise, non-duplicate spaced-repetition flashcards for "${input.topicTitle}".`,
-        "Map each card to one of the provided subskillId values.",
-        'Return JSON: {"cards":[{"subskillId":"...","cardType":"concept|why_reasoning|prediction|misconception_trap|practical","front":"...","back":"..."}]}',
-      ].join("\n");
-
-      const userPayload = JSON.stringify({
-        subskills: input.subskills,
-        existingFronts: input.existingFronts,
-        transcript: input.transcript,
-      });
+      const systemPrompt = buildExtractionSystemPrompt(input.topicTitle);
+      const userPayload = buildExtractionUserPayload(input);
 
       const signal = input.signal
         ? AbortSignal.any([
@@ -537,14 +548,20 @@ export function createLLMService(
           {
             systemPrompt,
             messages: [{ role: "user", content: userPayload }],
-            maxTokens: 2048,
+            maxTokens: 4096,
             signal,
             task: "extraction",
           },
           CandidateFlashcardsEnvelopeSchema
         );
         recordModelSuccess(cfg);
-        return res.cards;
+        return filterExtractedCards(
+          // generateJson infers T from the schema's input side, where the
+          // .catch() fields are `unknown`; the parsed output is typed here.
+          res.cards as z.output<typeof CandidateFlashcardsEnvelopeSchema>["cards"],
+          input.transcript,
+          input.existingFronts
+        );
       };
 
       try {

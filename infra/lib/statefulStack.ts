@@ -370,13 +370,17 @@ export class SkillingStatefulStack extends Stack {
     synthesisProfile.overrideLogicalId("SkillingSynthesisProfile");
     this.synthesisProfileArn = synthesisProfile.attrInferenceProfileArn;
 
+    // Application inference profiles cannot change their source model in
+    // place (replacement + exported ARN), so a model change ships as a new
+    // versioned profile. v1 ("skilling-extraction", Nova Lite) was retired
+    // when extraction moved to Sonnet.
     const extractionProfile = new bedrock.CfnApplicationInferenceProfile(
       this,
-      "SkillingExtractionProfile",
+      "SkillingExtractionV2Profile",
       {
-        inferenceProfileName: "skilling-extraction",
+        inferenceProfileName: "skilling-extraction-v2",
         description:
-          "Cost-tagged Bedrock inference profile for Skilling session flashcard extraction.",
+          "Cost-tagged Bedrock inference profile for Skilling session flashcard extraction v2.",
         modelSource: {
           copyFrom: `arn:${this.partition}:bedrock:${this.region}:${this.account}:inference-profile/${config.bedrockExtractionModel}`,
         },
@@ -386,7 +390,7 @@ export class SkillingStatefulStack extends Stack {
         ],
       }
     );
-    extractionProfile.overrideLogicalId("SkillingExtractionProfile");
+    extractionProfile.overrideLogicalId("SkillingExtractionV2Profile");
     this.extractionProfileArn = extractionProfile.attrInferenceProfileArn;
 
     // Optional managed AWS Backup plan for Aurora DSQL recovery points (disabled by default).

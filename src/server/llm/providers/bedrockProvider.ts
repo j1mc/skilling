@@ -12,6 +12,7 @@ import {
 } from "@aws-sdk/client-bedrock-runtime";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import type { z } from "zod";
+import { DEFAULT_BEDROCK_EXTRACTION_MODEL } from "../../../shared/contracts.js";
 import { recordLlmUsage } from "../../observability/logger.js";
 import { parseAndValidateJson } from "../jsonUtils.js";
 import {
@@ -105,10 +106,13 @@ export function resolveBedrockModelId(
   ) {
     return config.bedrockProfileArns.synthesis;
   }
+  const extractionTarget =
+    env.BEDROCK_PROFILE_EXTRACTION_TARGET_MODEL?.trim() ||
+    DEFAULT_BEDROCK_EXTRACTION_MODEL;
   if (
     task === "extraction" &&
     config.bedrockProfileArns?.extraction &&
-    (!config.model || config.model === "us.amazon.nova-lite-v1:0")
+    (!config.model || config.model === extractionTarget)
   ) {
     return config.bedrockProfileArns.extraction;
   }
