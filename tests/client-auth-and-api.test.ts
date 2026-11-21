@@ -27,6 +27,14 @@ import {
   CookieStorage,
   type CookieDocumentLike,
 } from "../src/client/auth/cookieStorage.js";
+import {
+  BOTTOM_LOCK_THRESHOLD_PX,
+  createInitialChatScrollState,
+  getDistanceFromBottom,
+  reduceChatActivityUpdate,
+  reduceChatScrollEvent,
+  SCROLL_UP_THRESHOLD_PX,
+} from "../src/client/chatScrollState.js";
 import { createAppHandler } from "../src/server/app.js";
 import { openSqliteDataStore } from "../src/server/db/sqliteDataStore.js";
 import type { LLMService } from "../src/server/llm/types.js";
@@ -614,5 +622,147 @@ describe("Frontend client Web Crypto OAC SHA-256 signing & fetch SSE streaming",
       );
       await store.close();
     }
+  });
+});
+
+describe("Chat scroll & New messages visibility state", () => {
+  it("keeps button and New messages hidden when at or within threshold of the bottom during streaming and turn completion", () => {
+    const initial = createInitialChatScrollState({
+      messageCount: 4,
+      streamLen: 0,
+    });
+    const atBottomDom = {
+      scrollTop: 1400,
+      scrollHeight: 2000,
+      clientHeight: 600,
+    };
+
+    // User scrolled slightly up inside threshold (e.g. 120px <= 220px) and receives new streamed content
+    const slightScrollUp = reduceChatScrollEvent(
+      { ...initial, lastScrollTop: 1400 },
+      { scrollTop: 1280, scrollHeight: 2000, clientHeight: 600 },
+      { messageCount: 4, streamLen: 0 }
+    );
+    expect(getDistanceFromBottom(atBottomDom)).toBe(0);
+    expect(slightScrollUp.userDetached).toBe(true);
+    expect(slightScrollUp.isScrolledUp).toBe(false);
+    expect(slightScrollUp.hasUnreadBelow).toBe(false);
+
+    const streamingNearBottom = reduceChatActivityUpdate(
+      slightScrollUp,
+      { scrollTop: 1280, scrollHeight: 2050, clientHeight: 600 }, // dist = 170 <= 220
+      { messageCount: 4, streamLen: 48 }
+    );
+    expect(streamingNearBottom.isScrolledUp).toBe(false);
+    expect(streamingNearBottom.hasUnreadBelow).toBe(false);
+
+    const completedAtBottom = reduceChatActivityUpdate(
+      initial,
+      atBottomDom,
+      { messageCount: 6, streamLen: 0 }
+    );
+    expect(completedAtBottom.isScrolledUp).toBe(false);
+    expect(completedAtBottom.hasUnreadBelow).toBe(false);
+  });
+
+  it("never flashes the button on transient scrollHeight growth while locked at bottom", () => {
+    const locked = createInitialChatScrollState({
+      messageCount: 6,
+      streamLen: 120,
+    });
+
+    // Simulate height growing by 400px for one frame before ChatLayout spring catches up
+    const spikedDom = {
+      scrollTop: 1400,
+      scrollHeight: 2400,
+      clientHeight: 600,
+    };
+    expect(getDistanceFromBottom(spikedDom)).toBe(400);
+
+    const afterGrowth = reduceChatActivityUpdate(locked, spikedDom, {
+      messageCount: 8,
+      streamLen: 0,
+    });
+    expect(afterGrowth.userDetached).toBe(false);
+    expect(afterGrowth.isScrolledUp).toBe(false);
+    expect(afterGrowth.hasUnreadBelow).toBe(false);
+  });
+
+  it("shows chevron when scrolled meaningfully up (>220px) and expands to New messages only on new activity", () => {
+    let state = {
+      ...createInitialChatScrollState({ messageCount: 6, streamLen: 0 }),
+      lastScrollTop: 1400,
+    };
+
+    const scrolledUpDom = {
+      scrollTop: 1400 - 450,
+      scrollHeight: 2000,
+      clientHeight: 600,
+    };
+    expect(getDistanceFromBottom(scrolledUpDom)).toBe(450);
+    expect(SCROLL_UP_THRESHOLD_PX).toBe(220);
+
+    // Just reading older messages shows scroll button without "New messages" label
+    state = reduceChatScrollEvent(state, scrolledUpDom, {
+      messageCount: 6,
+      streamLen: 0,
+    });
+    expect(state.userDetached).toBe(true);
+    expect(state.isScrolledUp).toBe(true);
+    expect(state.hasUnreadBelow).toBe(false);
+
+    // Streaming delta arrives below -> flags hasUnreadBelow
+    state = reduceChatActivityUpdate(state, scrolledUpDom, {
+      messageCount: 6,
+      streamLen: 25,
+    });
+    expect(state.isScrolledUp).toBe(true);
+    expect(state.hasUnreadBelow).toBe(true);
+
+    // Turning into persisted message also keeps hasUnreadBelow flagged while still scrolled up
+    state = reduceChatActivityUpdate(
+      { ...state, hasUnreadBelow: false },
+      scrolledUpDom,
+      { messageCount: 8, streamLen: 0 }
+    );
+    expect(state.hasUnreadBelow).toBe(true);
+  });
+
+  it("auto-clears both button and New messages when manually scrolling back within 220px of bottom", () => {
+    let state = {
+      ...createInitialChatScrollState({ messageCount: 6, streamLen: 0 }),
+      lastScrollTop: 950,
+      userDetached: true,
+      isScrolledUp: true,
+      hasUnreadBelow: true,
+    };
+
+    // User scrolls manually down so distanceFromBottom = 180px (<= 220px), even before hitting <= 24px
+    const nearBottomDom = {
+      scrollTop: 1220,
+      scrollHeight: 2000,
+      clientHeight: 600,
+    };
+    state = reduceChatScrollEvent(state, nearBottomDom, {
+      messageCount: 8,
+      streamLen: 0,
+    });
+    expect(state.isScrolledUp).toBe(false);
+    expect(state.hasUnreadBelow).toBe(false);
+    expect(state.seenActivity).toEqual({ messageCount: 8, streamLen: 0 });
+
+    // Scrolling all the way within BOTTOM_LOCK_THRESHOLD_PX re-attaches userDetached=false
+    const withinBottomLockDom = {
+      scrollTop: 2000 - 600 - BOTTOM_LOCK_THRESHOLD_PX,
+      scrollHeight: 2000,
+      clientHeight: 600,
+    };
+    state = reduceChatScrollEvent(state, withinBottomLockDom, {
+      messageCount: 8,
+      streamLen: 0,
+    });
+    expect(state.userDetached).toBe(false);
+    expect(state.isScrolledUp).toBe(false);
+    expect(state.hasUnreadBelow).toBe(false);
   });
 });

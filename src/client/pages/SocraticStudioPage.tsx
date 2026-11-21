@@ -5,6 +5,7 @@ import { Button } from "@astryxdesign/core/Button";
 import {
   ChatComposer,
   ChatLayout,
+  ChatLayoutScrollButton,
   ChatMessage,
   ChatMessageBubble,
   ChatMessageList,
@@ -55,6 +56,15 @@ import {
   type ClientSocraticStreamEvent,
 } from "../api/client.js";
 import { SessionWrapUpDrawer } from "../components/SessionWrapUpDrawer.js";
+import {
+  BOTTOM_LOCK_THRESHOLD_PX,
+  createInitialChatScrollState,
+  getDistanceFromBottom,
+  reduceChatActivityUpdate,
+  reduceChatScrollEvent,
+  type ChatActivitySnapshot,
+  type ChatScrollTrackerState,
+} from "../chatScrollState.js";
 import { useWorkspace } from "../state/WorkspaceContext.js";
 
 const PHASE_LABELS: Record<string, string> = {
@@ -136,10 +146,103 @@ export function SocraticStudioPage() {
   const kickoffTopicRef = useRef<string | null>(null);
   const isSendingRef = useRef(false);
   const chatLayoutRef = useRef<HTMLDivElement | null>(null);
+  const [chatScrollEl, setChatScrollEl] = useState<HTMLDivElement | null>(null);
+  const handleChatLayoutRef = useCallback((node: HTMLDivElement | null) => {
+    chatLayoutRef.current = node;
+    setChatScrollEl(node);
+  }, []);
+
+  const scrollTrackerRef = useRef<ChatScrollTrackerState>(
+    createInitialChatScrollState()
+  );
+  const [scrollUi, setScrollUi] = useState<{
+    isScrolledUp: boolean;
+    hasUnreadBelow: boolean;
+  }>({
+    isScrolledUp: false,
+    hasUnreadBelow: false,
+  });
+
+  const applyTrackerState = useCallback((next: ChatScrollTrackerState) => {
+    scrollTrackerRef.current = next;
+    setScrollUi((prev) =>
+      prev.isScrolledUp === next.isScrolledUp &&
+      prev.hasUnreadBelow === next.hasUnreadBelow
+        ? prev
+        : {
+            isScrolledUp: next.isScrolledUp,
+            hasUnreadBelow: next.hasUnreadBelow,
+          }
+    );
+  }, []);
 
   const displayedStreamText = useStreamingText(streamingText, isStreaming, {
     speed: "fast",
   });
+
+  const currentActivity = useMemo<ChatActivitySnapshot>(
+    () => ({
+      messageCount: detail?.messages.length ?? 0,
+      streamLen: streamingText.length,
+    }),
+    [detail?.messages.length, streamingText.length]
+  );
+  const activityRef = useRef<ChatActivitySnapshot>(currentActivity);
+
+  useEffect(() => {
+    if (!chatScrollEl) return;
+
+    scrollTrackerRef.current.lastScrollTop = chatScrollEl.scrollTop;
+
+    const onScroll = () => {
+      applyTrackerState(
+        reduceChatScrollEvent(
+          scrollTrackerRef.current,
+          chatScrollEl,
+          activityRef.current
+        )
+      );
+    };
+
+    const onScrollEnd = () => {
+      const prev = scrollTrackerRef.current;
+      const atBottom =
+        getDistanceFromBottom(chatScrollEl) <= BOTTOM_LOCK_THRESHOLD_PX;
+      const next: ChatScrollTrackerState = {
+        ...prev,
+        lastScrollTop: chatScrollEl.scrollTop,
+        isProgrammaticScroll: false,
+        userDetached: atBottom ? false : prev.userDetached,
+        isScrolledUp: atBottom ? false : prev.isScrolledUp,
+        hasUnreadBelow: atBottom ? false : prev.hasUnreadBelow,
+        seenActivity: atBottom ? { ...activityRef.current } : prev.seenActivity,
+      };
+      applyTrackerState(next);
+    };
+
+    chatScrollEl.addEventListener("scroll", onScroll, { passive: true });
+    chatScrollEl.addEventListener("scrollend", onScrollEnd);
+    return () => {
+      chatScrollEl.removeEventListener("scroll", onScroll);
+      chatScrollEl.removeEventListener("scrollend", onScrollEnd);
+    };
+  }, [applyTrackerState, chatScrollEl]);
+
+  useEffect(() => {
+    activityRef.current = currentActivity;
+    applyTrackerState(
+      reduceChatActivityUpdate(
+        scrollTrackerRef.current,
+        chatLayoutRef.current,
+        currentActivity
+      )
+    );
+  }, [
+    applyTrackerState,
+    currentActivity,
+    displayedStreamText,
+    pendingUserPrompt,
+  ]);
 
   const refreshTopicState = useCallback(async () => {
     if (!topicId) return;
@@ -165,11 +268,12 @@ export function SocraticStudioPage() {
     setDetail(null);
     setCohorts([]);
     setStreamError(null);
+    applyTrackerState(createInitialChatScrollState());
     void refreshTopicState();
     return () => {
       abortRef.current?.abort();
     };
-  }, [refreshTopicState]);
+  }, [applyTrackerState, refreshTopicState]);
 
   const ensureActiveSession = useCallback(
     async (
@@ -201,6 +305,12 @@ export function SocraticStudioPage() {
         return;
       }
 
+      const el = chatLayoutRef.current;
+      const shouldSnapToBottom =
+        el !== null &&
+        (scrollTrackerRef.current.userDetached ||
+          getDistanceFromBottom(el) > BOTTOM_LOCK_THRESHOLD_PX);
+
       isSendingRef.current = true;
       setStreamError(null);
       setPendingUserPrompt(content);
@@ -208,12 +318,23 @@ export function SocraticStudioPage() {
       setStreamingText("");
       setIsStreaming(true);
 
-      requestAnimationFrame(() => {
-        const el = chatLayoutRef.current;
-        if (el && el.scrollHeight - el.scrollTop - el.clientHeight > 24) {
-          el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-        }
-      });
+      const initialActivity: ChatActivitySnapshot = {
+        messageCount: detail.messages.length,
+        streamLen: 0,
+      };
+      activityRef.current = initialActivity;
+      applyTrackerState(createInitialChatScrollState(initialActivity));
+
+      if (shouldSnapToBottom) {
+        requestAnimationFrame(() => {
+          const node = chatLayoutRef.current;
+          if (node) {
+            node.scrollTop = node.scrollHeight - node.clientHeight;
+            scrollTrackerRef.current.lastScrollTop = node.scrollTop;
+            node.dispatchEvent(new Event("scrollend"));
+          }
+        });
+      }
 
       const controller = new AbortController();
       abortRef.current = controller;
@@ -307,8 +428,30 @@ export function SocraticStudioPage() {
         }
       }
     },
-    [detail, ensureActiveSession, refreshAll, refreshTopicState, toast]
+    [
+      applyTrackerState,
+      detail,
+      ensureActiveSession,
+      refreshAll,
+      refreshTopicState,
+      toast,
+    ]
   );
+
+  const handleScrollToBottomClick = useCallback(() => {
+    const el = chatLayoutRef.current;
+    const activity = activityRef.current;
+    applyTrackerState({
+      lastScrollTop: el?.scrollTop ?? 0,
+      userDetached: false,
+      isProgrammaticScroll: Boolean(el),
+      isScrolledUp: false,
+      hasUnreadBelow: false,
+      seenActivity: { ...activity },
+    });
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, [applyTrackerState]);
 
   // Auto-kickoff when entering from Learn intake or Today quick-create
   useEffect(() => {
@@ -801,8 +944,15 @@ export function SocraticStudioPage() {
           <LayoutContent padding={0} isScrollable={false}>
             <VStack height="100%" minHeight={0} width="100%">
               <ChatLayout
-                ref={chatLayoutRef}
+                ref={handleChatLayoutRef}
                 density="balanced"
+                scrollButton={
+                  <ChatLayoutScrollButton
+                    isVisible={scrollUi.isScrolledUp}
+                    label={scrollUi.hasUnreadBelow ? "New messages" : undefined}
+                    onClick={handleScrollToBottomClick}
+                  />
+                }
                 composer={
                   <ChatComposer
                     value={composerValue}
