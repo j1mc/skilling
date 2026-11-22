@@ -1116,9 +1116,9 @@ export function SettingsPage() {
                   <VStack gap={1}>
                     <Heading level={2}>Subskill Cohort Graduation</Heading>
                     <Text type="supporting" color="secondary">
-                      A subskill graduates into the Topic Knowledgebase when
-                      100% of its active flashcards satisfy this retention
-                      policy.
+                      A subskill cohort becomes ready for structured Knowledgebase
+                      page generation when 100% of its active flashcards satisfy
+                      this retention policy.
                     </Text>
                   </VStack>
 

@@ -34,7 +34,7 @@ import {
   listCards,
   listCohorts,
   listDueCards,
-  synthesizeCohort,
+  planKbEntries,
   updateCard,
 } from "../api/client.js";
 import { FlashcardEditorDrawer } from "../components/FlashcardEditorDrawer.js";
@@ -53,9 +53,9 @@ const CARD_TYPE_LABELS: Record<CardType, string> = {
 };
 
 function kbStatusLabel(status: SubskillKbStatus): string {
-  if (status === "migrated") return "Migrated to KB";
+  if (status === "migrated") return "In KB";
   if (status === "update_pending") return "Update pending";
-  if (status === "ready_to_migrate") return "Ready to synthesize";
+  if (status === "ready_to_migrate") return "Ready for KB";
   return "In progress";
 }
 
@@ -199,29 +199,37 @@ export function ReviewDeckPage() {
     }
   }
 
-  async function handleSynthesizeCohort(cohort: CohortSummary) {
+  async function handlePlanCohortKb(cohort: CohortSummary) {
     setSynthesizingId(cohort.subskillId);
     try {
-      const res = await synthesizeCohort(cohort.subskillId);
+      const res = await planKbEntries({
+        topicId: cohort.topicId,
+        subskillId: cohort.subskillId,
+      });
       await Promise.all([loadDeckData(), refreshAll()]);
       toast({
-        body: `Synthesized "${res.section.title}" to Knowledgebase`,
+        body:
+          res.createdCount > 0
+            ? `Added ${res.createdCount} KB suggestion${res.createdCount === 1 ? "" : "s"} for "${cohort.subskillTitle}".`
+            : `KB plan refreshed for "${cohort.subskillTitle}".`,
         endContent: (
           <Button
             label="Open KB"
             size="sm"
             variant="secondary"
-            href={`/kb/${res.article.slug}?section=${res.section.id}`}
+            href={`/kb/topics/${cohort.topicSlug}`}
           />
         ),
-        uniqueID: `cohort-synth-${cohort.subskillId}`,
+        uniqueID: `cohort-plan-${cohort.subskillId}`,
       });
     } catch (err) {
       toast({
         type: "error",
         body:
-          err instanceof Error ? err.message : "Could not synthesize cohort",
-        uniqueID: `cohort-synth-err-${cohort.subskillId}`,
+          err instanceof Error
+            ? err.message
+            : "Could not plan Knowledgebase pages",
+        uniqueID: `cohort-plan-err-${cohort.subskillId}`,
       });
     } finally {
       setSynthesizingId(null);
@@ -399,23 +407,21 @@ export function ReviewDeckPage() {
             <Button
               label={
                 row.kbStatus === "update_pending"
-                  ? "Update KB"
-                  : "Synthesize Now"
+                  ? "Plan KB Update"
+                  : "Plan KB"
               }
               variant="secondary"
               size="sm"
               isLoading={synthesizingId === row.subskillId}
-              onClick={() => void handleSynthesizeCohort(row)}
+              onClick={() => void handlePlanCohortKb(row)}
             />
           ) : null}
-          {row.articleSlug ? (
+          {row.kbEntryCount > 0 || row.pendingSuggestionCount > 0 ? (
             <Button
               label="Open KB"
               variant="ghost"
               size="sm"
-              href={`/kb/${row.articleSlug}${
-                row.sectionId ? `?section=${row.sectionId}` : ""
-              }`}
+              href={`/kb/topics/${row.topicSlug}`}
             />
           ) : null}
           <Button

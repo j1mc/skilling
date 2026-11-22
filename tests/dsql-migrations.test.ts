@@ -8,7 +8,7 @@ import {
 
 describe("DSQL migrations & DDL linting", () => {
   it("enforces all Aurora DSQL DDL constraints across every migration", () => {
-    expect(DSQL_MIGRATIONS.length).toBeGreaterThanOrEqual(20);
+    expect(DSQL_MIGRATIONS.length).toBeGreaterThanOrEqual(47);
 
     for (const migration of DSQL_MIGRATIONS) {
       const sql = migration.sql.trim();
@@ -33,15 +33,18 @@ describe("DSQL migrations & DDL linting", () => {
     const allSql = DSQL_MIGRATIONS.map((m) => m.sql).join("\n");
     expect(allSql).toContain("DOUBLE PRECISION");
     expect(allSql).toContain("CHECK (key NOT LIKE 'api_key_%')");
+    expect(allSql).toContain("CREATE TABLE IF NOT EXISTS kb_entries");
     expect(allSql).toContain("CREATE TABLE IF NOT EXISTS kb_search_tokens");
-    expect(allSql).toContain("PRIMARY KEY (token, doc_id)");
+    expect(allSql).toContain("PRIMARY KEY (token, entry_id)");
     expect(allSql).toContain("INCLUDE (level, kb_status)");
     expect(allSql).toContain("INCLUDE (fsrs_state, stability, consecutive_correct)");
     expect(allSql).toContain("idx_misconceptions_topic");
     expect(allSql).toContain("idx_misconceptions_session");
     expect(allSql).toContain("idx_flashcards_topic_status_due");
     expect(allSql).toContain("idx_flashcards_source_session");
-    expect(allSql).toContain("idx_kb_sections_subskill");
+    expect(allSql).toContain("idx_kb_entries_topic_type");
+    expect(allSql).toContain("idx_kb_entry_subskills_subskill");
+    expect(allSql).toContain("idx_kb_suggestions_topic_status");
   });
 
   it("executes migrations outside transactions, waits for async index jobs, and validates pg_index", async () => {
@@ -164,10 +167,10 @@ describe("DSQL migrations & DDL linting", () => {
     });
 
     expect(executed).toContain(
-      "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE topics, subskills, sessions, messages, misconceptions, flashcards, card_reviews, kb_articles, kb_sections, kb_revisions, kb_search_tokens, app_settings TO skilling_app"
+      "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE topics, subskills, sessions, messages, misconceptions, flashcards, card_reviews, kb_entries, kb_entry_subskills, kb_entry_links, kb_entry_revisions, kb_suggestions, kb_search_tokens, app_settings TO skilling_app"
     );
     expect(executed).toContain(
-      "GRANT SELECT ON TABLE topics, subskills, sessions, messages, misconceptions, flashcards, card_reviews, kb_articles, kb_sections, kb_revisions, kb_search_tokens, app_settings, schema_migrations TO skilling_backup"
+      "GRANT SELECT ON TABLE topics, subskills, sessions, messages, misconceptions, flashcards, card_reviews, kb_entries, kb_entry_subskills, kb_entry_links, kb_entry_revisions, kb_suggestions, kb_search_tokens, app_settings, schema_migrations TO skilling_backup"
     );
     expect(
       executed.some((s) =>

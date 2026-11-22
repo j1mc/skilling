@@ -18,7 +18,7 @@ import {
 } from "../src/shared/contracts.js";
 
 describe("SQLite migrations & FTS5 triggers", () => {
-  it("creates all required schema tables and keeps kb_search_fts synchronized", () => {
+  it("creates typed KB schema tables, drops legacy tables, and keeps kb_entries_fts synchronized", () => {
     const db = openDatabase(":memory:");
     try {
       const tables = db
@@ -36,14 +36,25 @@ describe("SQLite migrations & FTS5 triggers", () => {
         "misconceptions",
         "flashcards",
         "card_reviews",
-        "kb_articles",
-        "kb_sections",
-        "kb_revisions",
-        "kb_search_fts",
+        "kb_entries",
+        "kb_entry_subskills",
+        "kb_entry_links",
+        "kb_entry_revisions",
+        "kb_suggestions",
+        "kb_entries_fts",
         "app_settings",
         "schema_migrations",
       ]) {
         expect(tableNames.has(required)).toBe(true);
+      }
+
+      for (const legacy of [
+        "kb_articles",
+        "kb_sections",
+        "kb_revisions",
+        "kb_search_fts",
+      ]) {
+        expect(tableNames.has(legacy)).toBe(false);
       }
 
       const now = new Date().toISOString();
@@ -51,40 +62,37 @@ describe("SQLite migrations & FTS5 triggers", () => {
         "INSERT INTO topics (id, slug, title, created_at, updated_at) VALUES ('t1', 'postgres-indexes', 'PostgreSQL Indexes', ?, ?)"
       ).run(now, now);
       db.prepare(
-        "INSERT INTO kb_articles (id, topic_id, slug, title, overview_markdown, updated_at) VALUES ('a1', 't1', 'postgres-indexes', 'PostgreSQL Indexes', 'Overview', ?)"
-      ).run(now);
-      db.prepare(
-        "INSERT INTO kb_sections (id, article_id, sort_order, title, body_markdown, pitfalls_markdown, updated_at) VALUES ('s1', 'a1', 1, 'B-Tree Basics', 'Balanced tree lookup in logarithmic time', 'Watch out for leading wildcards', ?)"
-      ).run(now);
+        "INSERT INTO kb_entries (id, topic_id, entry_type, subtype, slug, title, short_description, applies_to_json, body_json, search_text, created_at, updated_at) VALUES ('e1', 't1', 'concept', NULL, 'b-tree-basics', 'B-Tree Basics', 'Ordered index traversal.', '[\"PostgreSQL 16\"]', '{\"kind\":\"concept\",\"oneSentence\":\"B-Trees keep keys sorted.\",\"mentalModel\":\"Balanced multi-way directory\",\"howItWorksMarkdown\":\"Traversal is logarithmic.\",\"flowSteps\":[],\"misconceptions\":[],\"whyItMatters\":\"Predictable range scans.\",\"callouts\":[],\"checkYourself\":[]}', 'Balanced tree lookup in logarithmic time', ?, ?)"
+      ).run(now, now);
 
       const initialMatch = db
         .prepare(
-          "SELECT section_id, article_slug FROM kb_search_fts WHERE kb_search_fts MATCH 'logarithmic'"
+          "SELECT entry_id, slug FROM kb_entries_fts WHERE kb_entries_fts MATCH 'logarithmic'"
         )
-        .all() as Array<{ section_id: string; article_slug: string }>;
+        .all() as Array<{ entry_id: string; slug: string }>;
       expect(initialMatch).toEqual([
-        { section_id: "s1", article_slug: "postgres-indexes" },
+        { entry_id: "e1", slug: "b-tree-basics" },
       ]);
 
       db.prepare(
-        "UPDATE kb_sections SET body_markdown = 'Hash and B-Tree comparisons' WHERE id = 's1'"
+        "UPDATE kb_entries SET search_text = 'Hash and B-Tree comparisons' WHERE id = 'e1'"
       ).run();
 
       expect(
         db
-          .prepare("SELECT section_id FROM kb_search_fts WHERE kb_search_fts MATCH 'logarithmic'")
+          .prepare("SELECT entry_id FROM kb_entries_fts WHERE kb_entries_fts MATCH 'logarithmic'")
           .all()
       ).toEqual([]);
       expect(
         db
-          .prepare("SELECT section_id FROM kb_search_fts WHERE kb_search_fts MATCH 'Hash'")
+          .prepare("SELECT entry_id FROM kb_entries_fts WHERE kb_entries_fts MATCH 'Hash'")
           .all()
-      ).toEqual([{ section_id: "s1" }]);
+      ).toEqual([{ entry_id: "e1" }]);
 
-      db.prepare("DELETE FROM kb_sections WHERE id = 's1'").run();
+      db.prepare("DELETE FROM kb_entries WHERE id = 'e1'").run();
       expect(
         db
-          .prepare("SELECT section_id FROM kb_search_fts WHERE kb_search_fts MATCH 'Hash'")
+          .prepare("SELECT entry_id FROM kb_entries_fts WHERE kb_entries_fts MATCH 'Hash'")
           .all()
       ).toEqual([]);
     } finally {

@@ -1,6 +1,10 @@
 import type { z } from "zod";
 import type {
   CardType,
+  KbEntryBody,
+  KbEntrySubtype,
+  KbEntryType,
+  KbLinkRelation,
   LLMProviderId,
   TestLLMResult,
   TutorPhase,
@@ -138,31 +142,100 @@ export interface CandidateFlashcard {
   confidence?: number;
 }
 
-export interface KnowledgeSynthesisInput {
+export interface KbPlanInput {
   topicTitle: string;
-  subskillTitle: string;
-  existingOverviewMarkdown: string;
-  existingSectionMarkdown: string;
-  existingPitfallsMarkdown: string;
-  userEdited: boolean;
-  graduatedCards: Array<{
+  topicDescription: string;
+  focusSubskillId?: string | null;
+  subskills: Array<{
     id: string;
+    title: string;
+    level: number;
+    kbStatus: string;
+  }>;
+  existingEntries: Array<{
+    id: string;
+    entryType: KbEntryType;
+    subtype: KbEntrySubtype | null;
+    slug: string;
+    title: string;
+    topicId: string | null;
+    subskillIds: string[];
+  }>;
+  misconceptions: Array<{
+    subskillId: string;
+    description: string;
+    resolved: boolean;
+  }>;
+  graduatedCards: Array<{
+    subskillId: string;
     cardType: CardType;
     front: string;
     back: string;
   }>;
-  resolvedMisconceptions: string[];
-  sessionExcerpts: string[];
+  transcript: ExtractionTranscriptTurn[];
   configOverride?: ResolvedLLMConfig;
   signal?: AbortSignal;
 }
 
-export interface SynthesisResult {
-  sectionTitle: string;
-  bodyMarkdown: string;
-  pitfallsMarkdown: string;
-  overviewDeltaMarkdown: string;
-  changeSummary: string;
+export interface KbPlannedSuggestion {
+  subskillId: string | null;
+  entryType: KbEntryType;
+  subtype: KbEntrySubtype | null;
+  targetEntryId: string | null;
+  proposedTitle: string;
+  rationale: string;
+}
+
+export interface KbPlanResult {
+  suggestions: KbPlannedSuggestion[];
+}
+
+export interface KbGenerateEntryInput {
+  entryType: KbEntryType;
+  subtype: KbEntrySubtype | null;
+  requestedTitle: string;
+  rationale?: string;
+  focusPrompt?: string;
+  topicTitle: string | null;
+  subskills: Array<{ id: string; title: string; level: number }>;
+  existingEntry?: {
+    id: string;
+    slug: string;
+    title: string;
+    shortDescription: string;
+    appliesTo: string[];
+    userEdited: boolean;
+    body: KbEntryBody;
+  } | null;
+  graduatedCards: Array<{
+    cardType: CardType;
+    front: string;
+    back: string;
+  }>;
+  misconceptions: Array<{
+    description: string;
+    resolved: boolean;
+  }>;
+  transcript: ExtractionTranscriptTurn[];
+  linkableEntries: Array<{
+    slug: string;
+    title: string;
+    entryType: KbEntryType;
+  }>;
+  configOverride?: ResolvedLLMConfig;
+  signal?: AbortSignal;
+}
+
+export interface KbGeneratedEntryResult {
+  title: string;
+  shortDescription: string;
+  appliesTo: string[];
+  confidence: number;
+  body: KbEntryBody;
+  relatedLinks: Array<{
+    slug: string;
+    relation: KbLinkRelation;
+  }>;
 }
 
 export interface ProviderPromptRequest {
@@ -203,9 +276,8 @@ export interface LLMService {
   extractFlashcardsFromSession(
     input: FlashcardExtractionInput
   ): Promise<CandidateFlashcard[]>;
-  synthesizeSubskillSection(
-    input: KnowledgeSynthesisInput
-  ): Promise<SynthesisResult>;
+  planKbEntries(input: KbPlanInput): Promise<KbPlanResult>;
+  generateKbEntry(input: KbGenerateEntryInput): Promise<KbGeneratedEntryResult>;
   answerQuickQuestion?(input: QuickAnswerInput): Promise<QuickAnswerResult>;
   testConnection(config: ResolvedLLMConfig): Promise<TestLLMResult>;
 }

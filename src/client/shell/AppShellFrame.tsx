@@ -91,7 +91,26 @@ export function AppShellFrame({ children }: { children: ReactNode }) {
       {
         id: "/kb",
         label: "Topic Knowledgebase",
-        auxiliaryData: { group: "Navigation", aliases: ["notes", "docs", "articles"] },
+        auxiliaryData: {
+          group: "Navigation",
+          aliases: ["notes", "docs", "concepts", "tasks"],
+        },
+      },
+      {
+        id: "/kb?type=reference",
+        label: "Shared References",
+        auxiliaryData: {
+          group: "Navigation",
+          aliases: ["man", "commands", "cli", "reference"],
+        },
+      },
+      {
+        id: "/kb?type=glossary",
+        label: "Shared Glossary",
+        auxiliaryData: {
+          group: "Navigation",
+          aliases: ["terms", "definitions", "glossary"],
+        },
       },
       {
         id: "/settings",
@@ -119,11 +138,18 @@ export function AppShellFrame({ children }: { children: ReactNode }) {
           ],
         },
       },
-      ...recentTopics.map((topic) => ({
-        id: `/learn/${topic.id}`,
-        label: topic.title,
-        auxiliaryData: { group: "Topics", aliases: [topic.slug] },
-      })),
+      ...recentTopics.flatMap((topic) => [
+        {
+          id: `/learn/${topic.id}`,
+          label: topic.title,
+          auxiliaryData: { group: "Topics", aliases: [topic.slug] },
+        },
+        {
+          id: `/kb/topics/${topic.slug}`,
+          label: `${topic.title} — Knowledgebase`,
+          auxiliaryData: { group: "Knowledgebase", aliases: [topic.slug, "kb"] },
+        },
+      ]),
     ];
 
     if (cognitoEnabled) {

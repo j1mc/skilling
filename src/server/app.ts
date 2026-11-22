@@ -8,22 +8,20 @@ import {
   CardStatusSchema,
   CloseSessionInputSchema,
   CommitSessionCardsInputSchema,
-  CreateCustomKbSectionInputSchema,
   CreateManualCardInputSchema,
   CreateTopicInputSchema,
   FsrsStateSchema,
+  KbEntryTypeSchema,
   LearnIntakeInputSchema,
   LLMProviderIdSchema,
+  PlanKbInputSchema,
   ReviewCardInputSchema,
   TestLLMInputSchema,
   UpdateCardInputSchema,
-  UpdateKbOverviewInputSchema,
-  UpdateKbSectionInputSchema,
   UpdateSettingsInputSchema,
   UpdateTopicInputSchema,
   type CohortSummary,
   type FlashcardDto,
-  type KbArticleDetail,
   type RetentionPreset,
 } from "../shared/contracts.js";
 import {
@@ -37,7 +35,6 @@ import { createSqliteDataStore } from "./db/sqliteDataStore.js";
 import type {
   DataStore,
   FlashcardWithContextRecord,
-  KbSectionRecord,
 } from "./db/types.js";
 import { buildExtractionTranscript } from "./flashcards/extractionQuality.js";
 import {
@@ -57,12 +54,13 @@ import {
   tryServeStatic,
 } from "./httpUtils.js";
 import {
-  buildKnowledgebaseZipBuffer,
-  renderTopicArticleMarkdown,
-} from "./kb/exporter.js";
-import {
+  buildKbCatalogResponse,
+  buildKbEntryPageResponse,
+  buildKbTopicHubResponse,
+  generateKbEntryFromInput,
   isSubskillSynthesizableNow,
-  synthesizeSubskillToKb,
+  listKbGlossaryItems,
+  planKbGapsForTopic,
 } from "./kb/synthesisService.js";
 import { assessLearningIntake } from "./llm/intakeService.js";
 import { createLLMService } from "./llm/llmService.js";
@@ -134,18 +132,6 @@ function resolveDataStore(options: AppServerOptions): DataStore {
   throw new Error("createAppHandler requires either options.store or options.db.");
 }
 
-function parseJsonIdArray(raw: string | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((v): v is string => typeof v === "string")
-      : [];
-  } catch {
-    return [];
-  }
-}
-
 function toFlashcardDto(
   card: FlashcardWithContextRecord,
   preset: RetentionPreset,
@@ -159,33 +145,6 @@ function toFlashcardDto(
     ...card,
     meetsThreshold,
     intervalPreviews,
-  };
-}
-
-function mapKbSectionDto(
-  sec: KbSectionRecord,
-  subskillById: Map<
-    string,
-    { title: string; level: number; kbStatus: "locked" | "ready_to_migrate" | "migrated" | "update_pending" }
-  >
-) {
-  const sub = sec.subskillId ? subskillById.get(sec.subskillId) : undefined;
-  return {
-    id: sec.id,
-    articleId: sec.articleId,
-    subskillId: sec.subskillId,
-    subskillTitle: sub?.title ?? null,
-    subskillLevel: sub?.level ?? null,
-    subskillKbStatus: sub?.kbStatus ?? null,
-    sortOrder: sec.sortOrder,
-    title: sec.title,
-    bodyMarkdown: sec.bodyMarkdown,
-    pitfallsMarkdown: sec.pitfallsMarkdown,
-    sourceSessionIds: parseJsonIdArray(sec.sourceSessionIdsJson),
-    sourceCardIds: parseJsonIdArray(sec.sourceCardIdsJson),
-    userEdited: sec.userEdited,
-    lastSynthesizedAt: sec.lastSynthesizedAt,
-    updatedAt: sec.updatedAt,
   };
 }
 
@@ -215,15 +174,10 @@ function toCohortSummaryList(
         activeCardsCount: m.activeCards.length,
         turnCount: m.turnCount,
       }),
-      articleSlug: m.articleSlug,
-      sectionId: m.sectionId,
+      kbEntryCount: m.kbEntryCount,
+      pendingSuggestionCount: m.pendingSuggestionCount,
     };
   });
-}
-
-function safeDownloadFilename(rawSlug: string, ext: string): string {
-  const cleaned = rawSlug.replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 80) || "export";
-  return `${cleaned}.${ext}`;
 }
 
 export function createAppHandler(options: AppServerOptions): AppRequestHandler {
@@ -318,8 +272,8 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               method === "POST") ||
             (/^\/api\/sessions\/[^/]+\/close$/.test(pathname) &&
               method === "POST") ||
-            (/^\/api\/cohorts\/[^/]+\/synthesize$/.test(pathname) &&
-              method === "POST");
+            (pathname === "/api/kb/plan" && method === "POST") ||
+            (pathname === "/api/kb/generate" && method === "POST");
 
           rateLimiter.consume(
             principal.principalId,
@@ -728,21 +682,37 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               return;
             }
 
-            const candidates = await llmService.extractFlashcardsFromSession({
-              topicTitle: topic.title,
-              subskills: subskills.map((s) => ({
-                id: s.id,
-                title: s.title,
-                level: s.level,
-              })),
-              transcript: buildExtractionTranscript(newMessages),
-              misconceptions: misconceptions.map((m) => ({
-                subskillId: m.subskillId,
-                description: m.description,
-                resolved: m.resolved,
-              })),
-              existingFronts: existingCards.map((c) => c.front),
-            });
+            const [extractResult, planResult] = await Promise.allSettled([
+              llmService.extractFlashcardsFromSession({
+                topicTitle: topic.title,
+                subskills: subskills.map((s) => ({
+                  id: s.id,
+                  title: s.title,
+                  level: s.level,
+                })),
+                transcript: buildExtractionTranscript(newMessages),
+                misconceptions: misconceptions.map((m) => ({
+                  subskillId: m.subskillId,
+                  description: m.description,
+                  resolved: m.resolved,
+                })),
+                existingFronts: existingCards.map((c) => c.front),
+              }),
+              planKbGapsForTopic({
+                store,
+                llmService,
+                topicId: session.topicId,
+                sessionId,
+              }),
+            ]);
+            if (extractResult.status === "rejected") {
+              throw extractResult.reason;
+            }
+            const candidates = extractResult.value;
+            const kbSuggestionsCreated =
+              planResult.status === "fulfilled"
+                ? planResult.value.createdCount
+                : 0;
 
             const validSubskillIds = new Set(subskills.map((s) => s.id));
             const fallbackSubskillId =
@@ -796,6 +766,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
                   subskillCount: subskills.length,
                   openMisconceptionsCount,
                   skippedEarlyExit: false,
+                  kbSuggestionsCreated,
                 },
                 autoCommitted: true,
               });
@@ -842,6 +813,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
                 subskillCount: subskills.length,
                 openMisconceptionsCount,
                 skippedEarlyExit: false,
+                kbSuggestionsCreated,
               },
               autoCommitted: false,
             });
@@ -1086,49 +1058,21 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               }),
             ]);
 
-            let graduatedSection: {
-              articleSlug: string;
-              articleTitle: string;
-              sectionId: string;
-              sectionTitle: string;
-            } | null = null;
-            let graduationError: string | null = null;
-
+            let cohortReadyForKb = false;
             const allPassThreshold =
               activeCohortCards.length >= 1 &&
               activeCohortCards.every((c) =>
                 meetsRetentionPreset(c, settings.retentionPreset)
               );
 
-            if (
-              allPassThreshold &&
-              subskill &&
-              subskill.kbStatus !== "migrated"
-            ) {
-              try {
-                rateLimiter.consume(principal.principalId, "llm");
-                const synthesized = await synthesizeSubskillToKb({
-                  store,
-                  llmService,
-                  subskillId: subskill.id,
-                  forceBypassThreshold: false,
-                });
-                graduatedSection = {
-                  articleSlug: synthesized.article.slug,
-                  articleTitle: synthesized.article.title,
-                  sectionId: synthesized.section.id,
-                  sectionTitle: synthesized.section.title,
-                };
-              } catch (synthErr) {
+            if (allPassThreshold && subskill) {
+              if (subskill.kbStatus === "locked") {
                 await store.updateSubskillKbStatus(
                   subskill.id,
                   "ready_to_migrate"
                 );
-                graduationError =
-                  synthErr instanceof Error
-                    ? synthErr.message
-                    : "Cohort passed retention threshold, but automatic synthesis failed.";
               }
+              cohortReadyForKb = subskill.kbStatus !== "migrated";
             }
 
             const [updatedCard, cohortMetrics] = await Promise.all([
@@ -1147,8 +1091,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
                 ? toFlashcardDto(updatedCard, settings.retentionPreset)
                 : toFlashcardDto(card, settings.retentionPreset),
               cohort,
-              graduatedSection,
-              graduationError,
+              cohortReadyForKb,
             });
             return;
           }
@@ -1199,329 +1142,100 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
             return;
           }
 
-          const synthCohortMatch =
-            /^\/api\/cohorts\/([^/]+)\/synthesize$/.exec(pathname);
-          if (synthCohortMatch && method === "POST") {
-            const subskillId = decodeURIComponent(synthCohortMatch[1]);
-            const result = await synthesizeSubskillToKb({
-              store,
-              llmService,
-              subskillId,
-              forceBypassThreshold: true,
-            });
-            respondJson(200, {
-              article: result.article,
-              section: result.section,
-              subskill: result.subskill,
-            });
-            return;
-          }
-
-          if (pathname === "/api/kb/export" && method === "GET") {
-            const slug = url.searchParams.get("slug")?.trim();
-            if (slug) {
-              const detail = await store.getKbArticleBySlug(slug);
-              if (!detail) {
-                respondError(404, "NOT_FOUND", `Article "${slug}" not found`);
-                return;
-              }
-              const markdown = renderTopicArticleMarkdown(detail);
-              const filename = safeDownloadFilename(detail.article.slug, "md");
-              statusCode = 200;
-              res.writeHead(200, {
-                "Content-Type": "text/markdown; charset=utf-8",
-                "Content-Disposition": `attachment; filename="${filename}"`,
-                "Content-Length": Buffer.byteLength(markdown),
-              });
-              res.end(markdown);
-              return;
-            }
-
-            const summaries = await store.listKbArticleSummaries();
-            const fullArticles = (
-              await Promise.all(
-                summaries.map((s) => store.getKbArticleBySlug(s.slug))
-              )
-            ).filter(
-              (item): item is NonNullable<typeof item> => item !== null
-            );
-
-            const zipBuffer = buildKnowledgebaseZipBuffer(fullArticles);
-            statusCode = 200;
-            res.writeHead(200, {
-              "Content-Type": "application/zip",
-              "Content-Disposition":
-                'attachment; filename="skilling-knowledgebase.zip"',
-              "Content-Length": zipBuffer.length,
-            });
-            res.end(zipBuffer);
-            return;
-          }
-
           if (pathname === "/api/kb" && method === "GET") {
+            const rawType = url.searchParams.get("type")?.trim();
+            const type = rawType ? KbEntryTypeSchema.parse(rawType) : undefined;
+            const topicId = url.searchParams.get("topicId")?.trim() || undefined;
             const q = url.searchParams.get("q")?.trim() ?? "";
-            const [articles, cohorts, settings, hits] = await Promise.all([
-              store.listKbArticleSummaries(),
-              store.listCohortMetrics(),
-              getPublicSettingsAsync(store, env),
-              q ? store.searchKb(q, 25) : Promise.resolve([]),
-            ]);
-
-            respondJson(200, {
-              articles,
-              cohorts: toCohortSummaryList(cohorts, settings.retentionPreset),
-              hits,
-              query: q,
-            });
+            respondJson(
+              200,
+              await buildKbCatalogResponse(store, { type, topicId, q })
+            );
             return;
           }
 
-          const kbRevisionsMatch = /^\/api\/kb\/([^/]+)\/revisions$/.exec(
+          if (pathname === "/api/kb/glossary" && method === "GET") {
+            respondJson(200, { items: await listKbGlossaryItems(store) });
+            return;
+          }
+
+          const kbTopicHubMatch = /^\/api\/kb\/topics\/([^/]+)$/.exec(pathname);
+          if (kbTopicHubMatch && method === "GET") {
+            const topicSlug = decodeURIComponent(kbTopicHubMatch[1]);
+            respondJson(200, await buildKbTopicHubResponse(store, topicSlug));
+            return;
+          }
+
+          const kbEntrySlugMatch = /^\/api\/kb\/entries\/([^/]+)$/.exec(
             pathname
           );
-          if (kbRevisionsMatch && method === "GET") {
-            const slug = decodeURIComponent(kbRevisionsMatch[1]);
-            const existing = await store.getKbArticleBySlug(slug);
-            if (!existing) {
-              respondJson(200, { revisions: [] });
-              return;
-            }
-            const revisions = await store.listKbRevisionsByArticle(
-              existing.article.id
-            );
-            respondJson(200, { revisions });
+          if (kbEntrySlugMatch && method === "GET") {
+            const entrySlug = decodeURIComponent(kbEntrySlugMatch[1]);
+            respondJson(200, await buildKbEntryPageResponse(store, entrySlug));
             return;
           }
 
-          const kbRestoreMatch =
-            /^\/api\/kb\/([^/]+)\/revisions\/([^/]+)\/restore$/.exec(pathname);
-          if (kbRestoreMatch && method === "POST") {
-            const revisionId = decodeURIComponent(kbRestoreMatch[2]);
-            const slug = decodeURIComponent(kbRestoreMatch[1]);
-            const existing = await store.getKbArticleBySlug(slug);
-            if (!existing) {
-              respondError(404, "NOT_FOUND", `Article "${slug}" not found`);
-              return;
-            }
-            const revisions = await store.listKbRevisionsByArticle(
-              existing.article.id
-            );
-            const rev = revisions.find((r) => r.id === revisionId);
-            if (!rev) {
-              respondError(
-                404,
-                "NOT_FOUND",
-                `Revision ${revisionId} not found`
-              );
-              return;
-            }
-            const restored = await store.restoreKbRevision(
-              rev.sectionId,
-              revisionId
-            );
-            if (!restored) {
-              respondError(
-                404,
-                "NOT_FOUND",
-                `Revision ${revisionId} could not be restored`
-              );
-              return;
-            }
-            respondJson(200, { section: restored });
-            return;
-          }
-
-          const kbOverviewMatch = /^\/api\/kb\/([^/]+)\/overview$/.exec(
-            pathname
-          );
-          if (kbOverviewMatch && method === "PUT") {
-            const slug = decodeURIComponent(kbOverviewMatch[1]);
+          if (pathname === "/api/kb/plan" && method === "POST") {
             const body = await readJsonBody(req, maxBodyBytes);
-            const input = UpdateKbOverviewInputSchema.parse(body);
-
-            const [topic, existing] = await Promise.all([
-              store.getTopicRecordBySlug(slug),
-              store.getKbArticleBySlug(slug),
-            ]);
-            if (!topic && !existing) {
-              respondError(404, "NOT_FOUND", `Topic "${slug}" not found`);
-              return;
-            }
-
-            const article = await store.upsertKbArticle({
-              id: existing?.article.id,
-              topicId: existing?.article.topicId ?? topic!.id,
-              slug,
-              title: input.title ?? existing?.article.title ?? topic!.title,
-              overviewMarkdown: input.overviewMarkdown,
-            });
-            respondJson(200, { article });
+            const input = PlanKbInputSchema.parse(body);
+            respondJson(
+              200,
+              await planKbGapsForTopic({
+                store,
+                llmService,
+                topicId: input.topicId,
+                subskillId: input.subskillId,
+              })
+            );
             return;
           }
 
-          const kbCreateSectionMatch = /^\/api\/kb\/([^/]+)\/sections$/.exec(
-            pathname
-          );
-          if (kbCreateSectionMatch && method === "POST") {
-            const slug = decodeURIComponent(kbCreateSectionMatch[1]);
+          if (pathname === "/api/kb/generate" && method === "POST") {
             const body = await readJsonBody(req, maxBodyBytes);
-            const input = CreateCustomKbSectionInputSchema.parse(body);
-
-            const [topic, existing] = await Promise.all([
-              store.getTopicRecordBySlug(slug),
-              store.getKbArticleBySlug(slug),
-            ]);
-            if (!topic && !existing) {
-              respondError(404, "NOT_FOUND", `Topic "${slug}" not found`);
-              return;
-            }
-
-            const article =
-              existing?.article ??
-              (await store.upsertKbArticle({
-                topicId: topic!.id,
-                slug,
-                title: topic!.title,
-                overviewMarkdown: topic!.description,
-              }));
-            const nextOrder =
-              existing && existing.sections.length > 0
-                ? Math.max(...existing.sections.map((s) => s.sortOrder)) + 1
-                : 0;
-
-            const section = await store.upsertKbSection({
-              articleId: article.id,
-              subskillId: null,
-              sortOrder: nextOrder,
-              title: input.title,
-              bodyMarkdown: input.bodyMarkdown,
-              pitfallsMarkdown: input.pitfallsMarkdown,
-              userEdited: true,
-              revisionTrigger: "user_edit",
-              changeSummary: "Created custom section",
-            });
-            respondJson(201, { section, article });
+            respondJson(
+              200,
+              await generateKbEntryFromInput({
+                store,
+                llmService,
+                input: body,
+              })
+            );
             return;
           }
 
-          const kbSectionMatch = /^\/api\/kb\/sections\/([^/]+)$/.exec(
-            pathname
-          );
-          if (kbSectionMatch) {
-            const sectionId = decodeURIComponent(kbSectionMatch[1]);
-            if (method === "PATCH") {
-              const existing = await store.getKbSectionById(sectionId);
-              if (!existing) {
-                respondError(
-                  404,
-                  "NOT_FOUND",
-                  `KB section ${sectionId} not found`
-                );
-                return;
-              }
-              const body = await readJsonBody(req, maxBodyBytes);
-              const input = UpdateKbSectionInputSchema.parse(body);
-              const updated = await store.upsertKbSection({
-                id: existing.id,
-                articleId: existing.articleId,
-                subskillId: existing.subskillId,
-                sortOrder: existing.sortOrder,
-                title: input.title,
-                bodyMarkdown: input.bodyMarkdown,
-                pitfallsMarkdown: input.pitfallsMarkdown,
-                sourceSessionIdsJson: existing.sourceSessionIdsJson,
-                sourceCardIdsJson: existing.sourceCardIdsJson,
-                userEdited: true,
-                lastSynthesizedAt: existing.lastSynthesizedAt,
-                revisionTrigger: "user_edit",
-                changeSummary: input.changeSummary ?? "Manual section edit",
-              });
-              respondJson(200, { section: updated });
-              return;
-            }
-            if (method === "DELETE") {
-              const existing = await store.getKbSectionById(sectionId);
-              if (!existing) {
-                respondError(
-                  404,
-                  "NOT_FOUND",
-                  `KB section ${sectionId} not found`
-                );
-                return;
-              }
-              if (existing.subskillId !== null) {
-                respondError(
-                  400,
-                  "CANNOT_DELETE_SUBSKILL_SECTION",
-                  "Subskill-linked sections are managed via cohort synthesis; edit or restore revisions instead."
-                );
-                return;
-              }
-              await store.deleteKbSection(sectionId);
-              respondJson(200, { deleted: true });
-              return;
-            }
-          }
-
-          const kbArticleSlugMatch = /^\/api\/kb\/([^/]+)$/.exec(pathname);
-          if (kbArticleSlugMatch && method === "GET") {
-            const slug = decodeURIComponent(kbArticleSlugMatch[1]);
-            const existing = await store.getKbArticleBySlug(slug);
-            const topic = existing
-              ? await store.getTopicRecordById(existing.article.topicId)
-              : await store.getTopicRecordBySlug(slug);
-            if (!topic) {
+          const kbSuggestionDismissMatch =
+            /^\/api\/kb\/suggestions\/([^/]+)\/dismiss$/.exec(pathname);
+          if (kbSuggestionDismissMatch && method === "POST") {
+            const suggestionId = decodeURIComponent(
+              kbSuggestionDismissMatch[1]
+            );
+            const updated = await store.updateKbSuggestionStatus(
+              suggestionId,
+              "dismissed"
+            );
+            if (!updated) {
               respondError(
                 404,
                 "NOT_FOUND",
-                `Knowledgebase article "${slug}" not found`
+                `Suggestion ${suggestionId} not found`
               );
               return;
             }
+            respondJson(200, { suggestion: updated });
+            return;
+          }
 
-            const [subskills, cohortMetrics, sourceCards, settings] =
-              await Promise.all([
-                store.listSubskillsByTopic(topic.id),
-                store.listCohortMetrics(topic.id),
-                store.listFlashcards({
-                  topicId: topic.id,
-                  status: "active",
-                  limit: 200,
-                }),
-                getPublicSettingsAsync(store, env),
-              ]);
-
-            const subMap = new Map(
-              subskills.map((s) => [
-                s.id,
-                { title: s.title, level: s.level, kbStatus: s.kbStatus },
-              ])
-            );
-
-            const detail: KbArticleDetail = {
-              article: existing
-                ? existing.article
-                : {
-                    id: null,
-                    topicId: topic.id,
-                    slug: topic.slug,
-                    title: topic.title,
-                    overviewMarkdown: topic.description,
-                    updatedAt: topic.updatedAt,
-                  },
-              topic,
-              sections: existing
-                ? existing.sections.map((sec) => mapKbSectionDto(sec, subMap))
-                : [],
-              cohorts: toCohortSummaryList(
-                cohortMetrics,
-                settings.retentionPreset
-              ),
-              sourceCards: sourceCards.map((c) =>
-                toFlashcardDto(c, settings.retentionPreset)
-              ),
-            };
-            respondJson(200, detail);
+          const kbEntryIdMatch = /^\/api\/kb\/entries\/([^/]+)$/.exec(
+            pathname
+          );
+          if (kbEntryIdMatch && method === "DELETE") {
+            const entryId = decodeURIComponent(kbEntryIdMatch[1]);
+            const deleted = await store.deleteKbEntry(entryId);
+            if (!deleted) {
+              respondError(404, "NOT_FOUND", `KB entry ${entryId} not found`);
+              return;
+            }
+            respondJson(200, { deleted: true });
             return;
           }
 

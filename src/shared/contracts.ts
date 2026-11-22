@@ -1,4 +1,17 @@
 import { z } from "zod";
+import {
+  KbConceptBodySchema,
+  KbEntryStatusSchema,
+  KbEntrySubtypeSchema,
+  KbEntryTypeSchema,
+  KbGlossaryBodySchema,
+  KbLinkRelationSchema,
+  KbReferenceBodySchema,
+  KbSuggestionStatusSchema,
+  KbTaskBodySchema,
+} from "./kbSchemas.js";
+
+export * from "./kbSchemas.js";
 
 export const LLMProviderIdSchema = z.enum([
   "bedrock",
@@ -296,7 +309,8 @@ export const TopicDetailSchema = z.object({
   sessions: z.array(SessionDtoSchema),
   activeSession: SessionDtoSchema.nullable(),
   messages: z.array(MessageDtoSchema),
-  kbArticleSlug: z.string().nullable(),
+  kbEntryCount: z.number().default(0),
+  pendingKbSuggestionCount: z.number().default(0),
 });
 export type TopicDetail = z.infer<typeof TopicDetailSchema>;
 
@@ -323,7 +337,8 @@ export const WorkspaceOverviewSchema = z.object({
   masteredTopicsCount: z.number(),
   dueCardsCount: z.number(),
   readyCohortsCount: z.number(),
-  kbArticlesCount: z.number(),
+  kbEntriesCount: z.number(),
+  pendingKbSuggestionsCount: z.number().default(0),
   recentTopics: z.array(TopicSummarySchema),
   llmConfigured: z.boolean(),
   activeProvider: LLMProviderIdSchema,
@@ -390,6 +405,7 @@ export const CloseSessionResultSchema = z.object({
     subskillCount: z.number(),
     openMisconceptionsCount: z.number(),
     skippedEarlyExit: z.boolean(),
+    kbSuggestionsCreated: z.number().optional(),
   }),
   autoCommitted: z.boolean(),
 });
@@ -447,118 +463,180 @@ export const CohortSummarySchema = z.object({
   passedCards: z.number(),
   turnCount: z.number(),
   canSynthesizeNow: z.boolean(),
-  articleSlug: z.string().nullable(),
-  sectionId: z.string().nullable(),
+  kbEntryCount: z.number().default(0),
+  pendingSuggestionCount: z.number().default(0),
 });
 export type CohortSummary = z.infer<typeof CohortSummarySchema>;
 
 export const ReviewCardResultSchema = z.object({
   card: FlashcardDtoSchema,
   cohort: CohortSummarySchema.nullable(),
-  graduatedSection: z
-    .object({
-      articleSlug: z.string(),
-      articleTitle: z.string(),
-      sectionId: z.string(),
-      sectionTitle: z.string(),
-    })
-    .nullable(),
-  graduationError: z.string().nullable(),
+  cohortReadyForKb: z.boolean().default(false),
 });
 export type ReviewCardResult = z.infer<typeof ReviewCardResultSchema>;
 
-export const KbArticleSummarySchema = z.object({
+export const KbEntryBodyDtoSchema = z.union([
+  KbTaskBodySchema,
+  KbConceptBodySchema,
+  KbReferenceBodySchema,
+  KbGlossaryBodySchema,
+]);
+
+export const KbEntrySubskillRefSchema = z.object({
   id: z.string(),
-  topicId: z.string(),
+  title: z.string(),
+});
+
+export const KbEntrySummaryDtoSchema = z.object({
+  id: z.string(),
+  topicId: z.string().nullable(),
+  topicSlug: z.string().nullable(),
+  topicTitle: z.string().nullable(),
+  entryType: KbEntryTypeSchema,
+  subtype: KbEntrySubtypeSchema.nullable(),
   slug: z.string(),
   title: z.string(),
-  overviewMarkdown: z.string(),
-  sectionCount: z.number(),
-  migratedSubskillCount: z.number(),
-  totalSubskillCount: z.number(),
+  shortDescription: z.string(),
+  appliesTo: z.array(z.string()),
+  status: KbEntryStatusSchema,
+  confidence: z.number(),
+  userEdited: z.boolean(),
+  subskills: z.array(KbEntrySubskillRefSchema),
   updatedAt: z.string(),
 });
-export type KbArticleSummary = z.infer<typeof KbArticleSummarySchema>;
+export type KbEntrySummaryDto = z.infer<typeof KbEntrySummaryDtoSchema>;
 
-export const KbSectionDtoSchema = z.object({
-  id: z.string(),
-  articleId: z.string(),
-  subskillId: z.string().nullable(),
-  subskillTitle: z.string().nullable(),
-  subskillLevel: z.number().nullable(),
-  subskillKbStatus: SubskillKbStatusSchema.nullable(),
-  sortOrder: z.number(),
-  title: z.string(),
-  bodyMarkdown: z.string(),
-  pitfallsMarkdown: z.string(),
+export const KbEntryDetailDtoSchema = KbEntrySummaryDtoSchema.extend({
+  body: KbEntryBodyDtoSchema,
   sourceSessionIds: z.array(z.string()),
   sourceCardIds: z.array(z.string()),
-  userEdited: z.boolean(),
   lastSynthesizedAt: z.string().nullable(),
-  updatedAt: z.string(),
-});
-export type KbSectionDto = z.infer<typeof KbSectionDtoSchema>;
-
-export const KbArticleDetailSchema = z.object({
-  article: z.object({
-    id: z.string().nullable(),
-    topicId: z.string(),
-    slug: z.string(),
-    title: z.string(),
-    overviewMarkdown: z.string(),
-    updatedAt: z.string(),
-  }),
-  topic: TopicDtoSchema,
-  sections: z.array(KbSectionDtoSchema),
-  cohorts: z.array(CohortSummarySchema),
-  sourceCards: z.array(FlashcardDtoSchema),
-});
-export type KbArticleDetail = z.infer<typeof KbArticleDetailSchema>;
-
-export const KbRevisionDtoSchema = z.object({
-  id: z.string(),
-  sectionId: z.string(),
-  sectionTitle: z.string(),
-  triggerType: KbRevisionTriggerSchema,
-  changeSummary: z.string(),
-  snapshotTitle: z.string(),
-  snapshotBodyMarkdown: z.string(),
-  snapshotPitfallsMarkdown: z.string(),
   createdAt: z.string(),
 });
-export type KbRevisionDto = z.infer<typeof KbRevisionDtoSchema>;
+export type KbEntryDetailDto = z.infer<typeof KbEntryDetailDtoSchema>;
+
+export const KbRelatedLinkDtoSchema = z.object({
+  relation: KbLinkRelationSchema,
+  direction: z.enum(["outgoing", "incoming"]),
+  entry: KbEntrySummaryDtoSchema,
+});
+export type KbRelatedLinkDto = z.infer<typeof KbRelatedLinkDtoSchema>;
+
+export const KbEntryPageResponseSchema = z.object({
+  entry: KbEntryDetailDtoSchema,
+  relatedLinks: z.array(KbRelatedLinkDtoSchema),
+  usedInTopics: z.array(
+    z.object({
+      id: z.string(),
+      slug: z.string(),
+      title: z.string(),
+    })
+  ),
+});
+export type KbEntryPageResponse = z.infer<typeof KbEntryPageResponseSchema>;
+
+export const KbSuggestionDtoSchema = z.object({
+  id: z.string(),
+  topicId: z.string(),
+  subskillId: z.string().nullable(),
+  subskillTitle: z.string().nullable(),
+  entryType: KbEntryTypeSchema,
+  subtype: KbEntrySubtypeSchema.nullable(),
+  targetEntryId: z.string().nullable(),
+  proposedTitle: z.string(),
+  rationale: z.string(),
+  status: KbSuggestionStatusSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type KbSuggestionDto = z.infer<typeof KbSuggestionDtoSchema>;
 
 export const KbSearchHitDtoSchema = z.object({
-  docKind: z.enum(["section", "overview"]),
-  articleId: z.string(),
-  articleSlug: z.string(),
-  articleTitle: z.string(),
-  sectionId: z.string().nullable(),
-  sectionTitle: z.string().nullable(),
+  entryId: z.string(),
+  entryType: KbEntryTypeSchema,
+  subtype: KbEntrySubtypeSchema.nullable(),
+  slug: z.string(),
+  title: z.string(),
+  shortDescription: z.string(),
+  topicSlug: z.string().nullable(),
+  topicTitle: z.string().nullable(),
   snippet: z.string(),
   score: z.number(),
 });
 export type KbSearchHitDto = z.infer<typeof KbSearchHitDtoSchema>;
 
-export const CreateCustomKbSectionInputSchema = z.object({
-  title: z.string().trim().min(1, "Section title is required").max(200),
-  bodyMarkdown: z.string().trim().min(1, "Section content is required").max(40000),
-  pitfallsMarkdown: z.string().max(16000).optional().default(""),
+export const KbGlossaryItemDtoSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  term: z.string(),
+  aliases: z.array(z.string()),
+  definition: z.string(),
+  shortDescription: z.string(),
 });
-export type CreateCustomKbSectionInput = z.input<
-  typeof CreateCustomKbSectionInputSchema
->;
+export type KbGlossaryItemDto = z.infer<typeof KbGlossaryItemDtoSchema>;
 
-export const UpdateKbSectionInputSchema = z.object({
-  title: z.string().trim().min(1).max(200),
-  bodyMarkdown: z.string().max(40000),
-  pitfallsMarkdown: z.string().max(16000).optional().default(""),
-  changeSummary: z.string().trim().max(300).optional(),
+export const KbCatalogResponseSchema = z.object({
+  entries: z.array(KbEntrySummaryDtoSchema),
+  countsByType: z.object({
+    all: z.number(),
+    task: z.number(),
+    concept: z.number(),
+    reference: z.number(),
+    glossary: z.number(),
+  }),
+  topics: z.array(
+    z.object({
+      id: z.string(),
+      slug: z.string(),
+      title: z.string(),
+      entryCount: z.number(),
+      pendingSuggestionCount: z.number(),
+      subskillCount: z.number(),
+    })
+  ),
+  hits: z.array(KbSearchHitDtoSchema),
+  query: z.string(),
 });
-export type UpdateKbSectionInput = z.input<typeof UpdateKbSectionInputSchema>;
+export type KbCatalogResponse = z.infer<typeof KbCatalogResponseSchema>;
 
-export const UpdateKbOverviewInputSchema = z.object({
-  title: z.string().trim().min(1).max(200).optional(),
-  overviewMarkdown: z.string().max(40000),
+export const KbTopicHubResponseSchema = z.object({
+  topic: TopicDtoSchema,
+  subskills: z.array(
+    z.object({
+      subskill: SubskillDtoSchema,
+      entries: z.array(KbEntrySummaryDtoSchema),
+      suggestions: z.array(KbSuggestionDtoSchema),
+      coverage: z.object({
+        hasConcept: z.boolean(),
+        hasTask: z.boolean(),
+        referenceCount: z.number(),
+        glossaryCount: z.number(),
+      }),
+    })
+  ),
+  entries: z.array(KbEntrySummaryDtoSchema),
+  suggestions: z.array(KbSuggestionDtoSchema),
 });
-export type UpdateKbOverviewInput = z.infer<typeof UpdateKbOverviewInputSchema>;
+export type KbTopicHubResponse = z.infer<typeof KbTopicHubResponseSchema>;
+
+export const PlanKbInputSchema = z.object({
+  topicId: z.string().min(1),
+  subskillId: z.string().min(1).nullable().optional(),
+});
+export type PlanKbInput = z.infer<typeof PlanKbInputSchema>;
+
+export const GenerateKbEntryInputSchema = z.union([
+  z.object({
+    suggestionId: z.string().min(1),
+  }),
+  z.object({
+    entryType: KbEntryTypeSchema,
+    subtype: KbEntrySubtypeSchema.nullable().optional(),
+    title: z.string().trim().min(1, "Title is required").max(200),
+    topicId: z.string().min(1).nullable().optional(),
+    subskillIds: z.array(z.string().min(1)).optional(),
+    targetEntryId: z.string().min(1).nullable().optional(),
+    focusPrompt: z.string().trim().max(2000).optional(),
+  }),
+]);
+export type GenerateKbEntryInput = z.infer<typeof GenerateKbEntryInputSchema>;

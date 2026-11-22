@@ -182,7 +182,11 @@ export function getWorkspaceOverview(
     .get() as { count: number };
 
   const kbRow = db
-    .prepare("SELECT COUNT(*) AS count FROM kb_articles")
+    .prepare("SELECT COUNT(*) AS count FROM kb_entries")
+    .get() as { count: number };
+
+  const suggestionRow = db
+    .prepare("SELECT COUNT(*) AS count FROM kb_suggestions WHERE status = 'pending'")
     .get() as { count: number };
 
   const recentTopics = listTopics(db, 10);
@@ -194,7 +198,8 @@ export function getWorkspaceOverview(
     masteredTopicsCount: topicCounts.mastered ?? 0,
     dueCardsCount: dueRow.count ?? 0,
     readyCohortsCount: cohortRow.count ?? 0,
-    kbArticlesCount: kbRow.count ?? 0,
+    kbEntriesCount: kbRow.count ?? 0,
+    pendingKbSuggestionsCount: suggestionRow.count ?? 0,
     recentTopics,
     llmConfigured: isProviderConfigured(llmConfig),
     activeProvider: llmConfig.provider,
@@ -219,7 +224,8 @@ export async function getWorkspaceOverviewAsync(
     masteredTopicsCount: counts.masteredTopicsCount,
     dueCardsCount: counts.dueCardsCount,
     readyCohortsCount: counts.readyCohortsCount,
-    kbArticlesCount: counts.kbArticlesCount,
+    kbEntriesCount: counts.kbEntriesCount,
+    pendingKbSuggestionsCount: counts.pendingKbSuggestionsCount,
     recentTopics,
     llmConfigured: isProviderConfigured(llmConfig),
     activeProvider: llmConfig.provider,

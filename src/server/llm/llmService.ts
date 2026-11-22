@@ -1,6 +1,15 @@
 import { z } from "zod";
 import {
   CardTypeSchema,
+  KbConceptBodySchema,
+  KbEntrySubtypeSchema,
+  KbEntryTypeSchema,
+  KbGlossaryBodySchema,
+  KbLinkRelationSchema,
+  KbReferenceBodySchema,
+  KbTaskBodySchema,
+  type KbEntryBody,
+  type KbEntryType,
   type LLMProviderId,
   type TestLLMResult,
 } from "../../shared/contracts.js";
@@ -13,6 +22,12 @@ import {
   buildExtractionUserPayload,
 } from "./extractionPrompt.js";
 import { formatProviderError } from "./jsonUtils.js";
+import {
+  buildKbPlanSystemPrompt,
+  buildKbPlanUserPayload,
+  buildKbWriteSystemPrompt,
+  buildKbWriteUserPayload,
+} from "./kbPrompt.js";
 import { anthropicProvider } from "./providers/anthropicProvider.js";
 import {
   bedrockProvider,
@@ -28,7 +43,10 @@ import {
 import type {
   CandidateFlashcard,
   FlashcardExtractionInput,
-  KnowledgeSynthesisInput,
+  KbGeneratedEntryResult,
+  KbGenerateEntryInput,
+  KbPlanInput,
+  KbPlanResult,
   LLMService,
   LLMTaskKind,
   ProviderAdapter,
@@ -37,7 +55,6 @@ import type {
   ResolvedLLMConfig,
   SocraticStreamEvent,
   SocraticTurnInput,
-  SynthesisResult,
 } from "./types.js";
 
 const PROVIDERS: Record<LLMProviderId, ProviderAdapter> = {
@@ -214,13 +231,54 @@ const CandidateFlashcardsEnvelopeSchema = z.object({
   ),
 });
 
-const SynthesisResultSchema = z.object({
-  sectionTitle: z.string().min(1),
-  bodyMarkdown: z.string().min(1),
-  pitfallsMarkdown: z.string(),
-  overviewDeltaMarkdown: z.string(),
-  changeSummary: z.string().min(1),
+const KbPlanResultSchema = z.object({
+  suggestions: z
+    .array(
+      z.object({
+        subskillId: z.string().nullable().optional().transform((v) => v ?? null),
+        entryType: KbEntryTypeSchema,
+        subtype: KbEntrySubtypeSchema.nullable()
+          .optional()
+          .catch(null)
+          .transform((v) => v ?? null),
+        targetEntryId: z
+          .string()
+          .nullable()
+          .optional()
+          .transform((v) => v ?? null),
+        proposedTitle: z.string().trim().min(1).max(200),
+        rationale: z.string().trim().min(1).max(800),
+      })
+    )
+    .default([]),
 });
+
+function buildKbWriteEnvelopeSchema(entryType: KbEntryType) {
+  const bodySchema: z.ZodType<KbEntryBody, z.ZodTypeDef, unknown> =
+    entryType === "task"
+      ? KbTaskBodySchema
+      : entryType === "concept"
+        ? KbConceptBodySchema
+        : entryType === "reference"
+          ? KbReferenceBodySchema
+          : KbGlossaryBodySchema;
+
+  return z.object({
+    title: z.string().trim().min(1).max(200),
+    shortDescription: z.string().trim().min(1).max(500),
+    appliesTo: z.array(z.string().trim().min(1).max(80)).default([]),
+    confidence: z.coerce.number().min(0).max(1).default(0.85).catch(0.85),
+    body: bodySchema,
+    relatedLinks: z
+      .array(
+        z.object({
+          slug: z.string().trim().min(1),
+          relation: KbLinkRelationSchema.catch("see_also"),
+        })
+      )
+      .default([]),
+  });
+}
 
 const QuickAnswerResultSchema = z.object({
   answerMarkdown: z.string().min(1),
@@ -452,6 +510,72 @@ export function createLLMService(
     return guardedStream();
   }
 
+  async function executeTaskJsonWithFailover<T>(params: {
+    task: LLMTaskKind;
+    systemPrompt: string;
+    userContent: string;
+    maxTokens: number;
+    schema: z.ZodType<T>;
+    configOverride?: ResolvedLLMConfig;
+    callerSignal?: AbortSignal;
+  }): Promise<T> {
+    await assertSpendCircuitClosed(env);
+
+    const primaryConfig =
+      params.configOverride ?? (await resolveConfig(params.task));
+    const circuitTripped =
+      !params.configOverride &&
+      Boolean(primaryConfig.fallbackConfig) &&
+      isModelCircuitOpen(primaryConfig);
+    const firstConfig =
+      circuitTripped && primaryConfig.fallbackConfig
+        ? primaryConfig.fallbackConfig
+        : primaryConfig;
+    const fallbackConfig =
+      !circuitTripped && !params.configOverride
+        ? primaryConfig.fallbackConfig
+        : undefined;
+
+    const signal = params.callerSignal
+      ? AbortSignal.any([
+          params.callerSignal,
+          AbortSignal.timeout(maxTurnDurationMs),
+        ])
+      : AbortSignal.timeout(maxTurnDurationMs);
+
+    const run = async (cfg: ResolvedLLMConfig): Promise<T> => {
+      const adapter = PROVIDERS[cfg.provider];
+      const parsed = await adapter.generateJson(
+        cfg,
+        {
+          systemPrompt: params.systemPrompt,
+          messages: [{ role: "user", content: params.userContent }],
+          maxTokens: params.maxTokens,
+          signal,
+          task: params.task,
+        },
+        params.schema
+      );
+      recordModelSuccess(cfg);
+      return parsed;
+    };
+
+    try {
+      return await run(firstConfig);
+    } catch (err) {
+      if (params.callerSignal?.aborted || !isTransientFailoverError(err)) {
+        throw err;
+      }
+      recordModelTransientFailure(
+        firstConfig,
+        circuitFailureThreshold,
+        circuitOpenMs
+      );
+      if (!fallbackConfig) throw err;
+      return await run(fallbackConfig);
+    }
+  }
+
   return {
     async *streamSocraticTurn(
       input: SocraticTurnInput
@@ -580,72 +704,32 @@ export function createLLMService(
       }
     },
 
-    async synthesizeSubskillSection(
-      input: KnowledgeSynthesisInput
-    ): Promise<SynthesisResult> {
-      await assertSpendCircuitClosed(env);
+    async planKbEntries(input: KbPlanInput): Promise<KbPlanResult> {
+      return executeTaskJsonWithFailover({
+        task: "synthesis",
+        systemPrompt: buildKbPlanSystemPrompt(input.topicTitle),
+        userContent: buildKbPlanUserPayload(input),
+        maxTokens: 2048,
+        schema: KbPlanResultSchema as z.ZodType<KbPlanResult>,
+        configOverride: input.configOverride,
+        callerSignal: input.signal,
+      });
+    },
 
-      const primaryConfig =
-        input.configOverride ?? (await resolveConfig("synthesis"));
-      const circuitTripped =
-        !input.configOverride &&
-        Boolean(primaryConfig.fallbackConfig) &&
-        isModelCircuitOpen(primaryConfig);
-      const firstConfig =
-        circuitTripped && primaryConfig.fallbackConfig
-          ? primaryConfig.fallbackConfig
-          : primaryConfig;
-      const fallbackConfig =
-        !circuitTripped && !input.configOverride
-          ? primaryConfig.fallbackConfig
-          : undefined;
-
-      const systemPrompt = [
-        `Synthesize mastered knowledge for subskill "${input.subskillTitle}" under topic "${input.topicTitle}".`,
-        input.userEdited
-          ? "The existing section was edited by the user; preserve their custom prose and callouts while merging new mastered facts."
-          : "Produce clean, well-structured Markdown.",
-        'Return JSON: {"sectionTitle":"...","bodyMarkdown":"...","pitfallsMarkdown":"...","overviewDeltaMarkdown":"...","changeSummary":"..."}',
-      ].join("\n");
-
-      const signal = input.signal
-        ? AbortSignal.any([
-            input.signal,
-            AbortSignal.timeout(maxTurnDurationMs),
-          ])
-        : AbortSignal.timeout(maxTurnDurationMs);
-
-      const execute = async (cfg: ResolvedLLMConfig) => {
-        const adapter = PROVIDERS[cfg.provider];
-        const res = await adapter.generateJson(
-          cfg,
-          {
-            systemPrompt,
-            messages: [{ role: "user", content: JSON.stringify(input) }],
-            maxTokens: 4096,
-            signal,
-            task: "synthesis",
-          },
-          SynthesisResultSchema
-        );
-        recordModelSuccess(cfg);
-        return res;
-      };
-
-      try {
-        return await execute(firstConfig);
-      } catch (err) {
-        if (input.signal?.aborted || !isTransientFailoverError(err)) {
-          throw err;
-        }
-        recordModelTransientFailure(
-          firstConfig,
-          circuitFailureThreshold,
-          circuitOpenMs
-        );
-        if (!fallbackConfig) throw err;
-        return await execute(fallbackConfig);
-      }
+    async generateKbEntry(
+      input: KbGenerateEntryInput
+    ): Promise<KbGeneratedEntryResult> {
+      return executeTaskJsonWithFailover({
+        task: "synthesis",
+        systemPrompt: buildKbWriteSystemPrompt(input.entryType, input.subtype),
+        userContent: buildKbWriteUserPayload(input),
+        maxTokens: 4096,
+        schema: buildKbWriteEnvelopeSchema(
+          input.entryType
+        ) as z.ZodType<KbGeneratedEntryResult>,
+        configOverride: input.configOverride,
+        callerSignal: input.signal,
+      });
     },
 
     async answerQuickQuestion(

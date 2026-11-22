@@ -49,9 +49,9 @@ import {
   closeSession,
   getTopicDetail,
   listCohorts,
+  planKbEntries,
   startTopicSession,
   streamSocraticTurn,
-  synthesizeCohort,
   updateTopic,
   type ClientSocraticStreamEvent,
 } from "../api/client.js";
@@ -517,22 +517,29 @@ export function SocraticStudioPage() {
     }
   }
 
-  async function handleSynthesizeSubskill(subskillId: string) {
+  async function handlePlanSubskillKb(subskillId: string) {
+    if (!detail) return;
     setSynthesizingId(subskillId);
     try {
-      const res = await synthesizeCohort(subskillId);
+      const res = await planKbEntries({
+        topicId: detail.topic.id,
+        subskillId,
+      });
       await Promise.all([refreshTopicState(), refreshAll()]);
       toast({
-        body: `Synthesized "${res.section.title}" to Knowledgebase`,
+        body:
+          res.createdCount > 0
+            ? `Suggested ${res.createdCount} Knowledgebase page${res.createdCount === 1 ? "" : "s"} for this subskill.`
+            : "KB plan refreshed for this subskill.",
         endContent: (
           <Button
-            label="Open KB"
+            label="Open Topic Hub"
             variant="secondary"
             size="sm"
-            href={`/kb/${res.article.slug}?section=${res.section.id}`}
+            href={`/kb/topics/${detail.topic.slug}`}
           />
         ),
-        uniqueID: `synth-${subskillId}`,
+        uniqueID: `plan-kb-${subskillId}`,
       });
     } catch (err) {
       toast({
@@ -540,8 +547,8 @@ export function SocraticStudioPage() {
         body:
           err instanceof Error
             ? err.message
-            : "Could not synthesize subskill to KB",
-        uniqueID: `synth-error-${subskillId}`,
+            : "Could not plan Knowledgebase pages",
+        uniqueID: `plan-kb-error-${subskillId}`,
       });
     } finally {
       setSynthesizingId(null);
@@ -658,7 +665,8 @@ export function SocraticStudioPage() {
     misconceptions,
     activeSession,
     messages,
-    kbArticleSlug,
+    kbEntryCount,
+    pendingKbSuggestionCount,
   } = detail;
   const target = topic.targetLevel;
   const masteredCount = subskills.filter((s) => s.level >= target).length;
@@ -726,10 +734,11 @@ export function SocraticStudioPage() {
               const cohort = cohortBySubskill.get(s.id);
               const isFocus = s.id === topic.currentSubskillId;
               const isMastered = s.level >= target;
-              const canSynth =
+              const canPlanKb =
                 (cohort?.canSynthesizeNow ?? s.level >= 1) &&
                 s.kbStatus !== "migrated";
-              const articleSlug = cohort?.articleSlug ?? kbArticleSlug;
+              const hasTopicKbActivity =
+                (cohort?.kbEntryCount ?? 0) > 0 || s.kbStatus === "migrated";
 
               return (
                 <ListItem
@@ -752,31 +761,27 @@ export function SocraticStudioPage() {
                     />
                   }
                   endContent={
-                    canSynth ? (
+                    canPlanKb ? (
                       <Button
                         size="sm"
                         variant="secondary"
                         label={
                           s.kbStatus === "update_pending"
-                            ? "Update KB"
-                            : "Synthesize Now"
+                            ? "Plan KB Update"
+                            : "Plan KB"
                         }
                         isLoading={synthesizingId === s.id}
                         onClick={(e) => {
                           e.stopPropagation();
-                          void handleSynthesizeSubskill(s.id);
+                          void handlePlanSubskillKb(s.id);
                         }}
                       />
-                    ) : s.kbStatus === "migrated" && articleSlug ? (
+                    ) : hasTopicKbActivity ? (
                       <Button
                         size="sm"
                         variant="ghost"
                         label="KB"
-                        href={`/kb/${articleSlug}${
-                          cohort?.sectionId
-                            ? `?section=${cohort.sectionId}`
-                            : ""
-                        }`}
+                        href={`/kb/topics/${topic.slug}`}
                       />
                     ) : undefined
                   }
@@ -827,14 +832,20 @@ export function SocraticStudioPage() {
           )}
         </Collapsible>
 
-        {kbArticleSlug ? (
-          <Button
-            label="Open Topic Knowledgebase"
-            variant="secondary"
-            width="100%"
-            href={`/kb/${kbArticleSlug}`}
-          />
-        ) : null}
+        <Button
+          label={
+            kbEntryCount > 0 || pendingKbSuggestionCount > 0
+              ? `Open Topic Knowledgebase (${kbEntryCount} pages${
+                  pendingKbSuggestionCount > 0
+                    ? ` · ${pendingKbSuggestionCount} suggested`
+                    : ""
+                })`
+              : "Open Topic Knowledgebase"
+          }
+          variant="secondary"
+          width="100%"
+          href={`/kb/topics/${topic.slug}`}
+        />
       </VStack>
     );
   }

@@ -997,13 +997,26 @@ describe("API auth, rate limits, 64KB body cap, SSE heartbeats & Lambda bridge",
       async extractFlashcardsFromSession() {
         return [];
       },
-      async synthesizeSubskillSection() {
+      async planKbEntries() {
+        return { suggestions: [] };
+      },
+      async generateKbEntry(input) {
         return {
-          sectionTitle: "t",
-          bodyMarkdown: "b",
-          pitfallsMarkdown: "",
-          overviewDeltaMarkdown: "",
-          changeSummary: "c",
+          title: input.requestedTitle,
+          shortDescription: "Short test description.",
+          appliesTo: ["PostgreSQL"],
+          confidence: 0.9,
+          body: {
+            oneSentence: "Test concept.",
+            mentalModel: "Mental model.",
+            howItWorksMarkdown: "Details.",
+            flowSteps: [],
+            misconceptions: [],
+            whyItMatters: "Matters.",
+            callouts: [],
+            checkYourself: [],
+          },
+          relatedLinks: [],
         };
       },
       async testConnection(cfg) {

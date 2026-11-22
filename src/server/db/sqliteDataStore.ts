@@ -7,7 +7,12 @@ import type {
   CardType,
   CreateTopicInput,
   FsrsState,
+  KbEntryStatus,
+  KbEntrySubtype,
+  KbEntryType,
+  KbLinkRelation,
   KbRevisionTrigger,
+  KbSuggestionStatus,
   SessionStatus,
   SubskillKbStatus,
   TopicSummary,
@@ -26,12 +31,14 @@ import type {
   DataStore,
   FlashcardRecord,
   FlashcardWithContextRecord,
-  KbArticleRecord,
-  KbArticleSummaryRecord,
-  KbRevisionWithSectionRecord,
-  KbSectionRecord,
-  KbSearchHit,
+  KbEntryLinkRecord,
+  KbEntryRecord,
+  KbEntryRevisionRecord,
+  KbEntrySubskillRecord,
+  KbSearchHitRecord,
+  KbSuggestionRecord,
   ListFlashcardsFilter,
+  ListKbEntriesFilter,
   MessageRecord,
   MisconceptionRecord,
   RecordFlashcardReviewInput,
@@ -42,8 +49,8 @@ import type {
   UpdateFlashcardInput,
   UpdateSessionRecordInput,
   UpdateTopicRecordInput,
-  UpsertKbArticleInput,
-  UpsertKbSectionInput,
+  UpsertKbEntryInput,
+  UpsertKbSuggestionInput,
   UpsertMisconceptionInput,
   UpsertSubskillInput,
   WorkspaceOverviewCounts,
@@ -129,52 +136,95 @@ function mapSubskillRow(row: {
   };
 }
 
-function mapKbArticleRow(row: {
+interface RawKbEntryRow {
   id: string;
-  topic_id: string;
+  topic_id: string | null;
+  entry_type: KbEntryType;
+  subtype: KbEntrySubtype | null;
   slug: string;
   title: string;
-  overview_markdown: string;
-  updated_at: string;
-}): KbArticleRecord {
-  return {
-    id: row.id,
-    topicId: row.topic_id,
-    slug: row.slug,
-    title: row.title,
-    overviewMarkdown: row.overview_markdown,
-    updatedAt: row.updated_at,
-  };
-}
-
-function mapKbSectionRow(row: {
-  id: string;
-  article_id: string;
-  subskill_id: string | null;
-  sort_order: number;
-  title: string;
-  body_markdown: string;
-  pitfalls_markdown: string;
+  short_description: string;
+  applies_to_json: string;
+  body_json: string;
+  search_text: string;
+  status: KbEntryStatus;
+  confidence: number;
   source_session_ids_json: string;
   source_card_ids_json: string;
   user_edited: number;
   last_synthesized_at: string | null;
+  created_at: string;
   updated_at: string;
-}): KbSectionRecord {
+}
+
+function mapKbEntryRow(row: RawKbEntryRow): KbEntryRecord {
   return {
     id: row.id,
-    articleId: row.article_id,
-    subskillId: row.subskill_id,
-    sortOrder: row.sort_order,
+    topicId: row.topic_id,
+    entryType: row.entry_type,
+    subtype: row.subtype,
+    slug: row.slug,
     title: row.title,
-    bodyMarkdown: row.body_markdown,
-    pitfallsMarkdown: row.pitfalls_markdown,
+    shortDescription: row.short_description,
+    appliesToJson: row.applies_to_json,
+    bodyJson: row.body_json,
+    searchText: row.search_text,
+    status: row.status,
+    confidence: Number(row.confidence ?? 0.85),
     sourceSessionIdsJson: row.source_session_ids_json,
     sourceCardIdsJson: row.source_card_ids_json,
-    userEdited: row.user_edited === 1,
+    userEdited: Number(row.user_edited) === 1,
     lastSynthesizedAt: row.last_synthesized_at,
+    createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+function mapKbSuggestionRow(row: {
+  id: string;
+  topic_id: string;
+  subskill_id: string | null;
+  entry_type: KbEntryType;
+  subtype: KbEntrySubtype | null;
+  target_entry_id: string | null;
+  proposed_title: string;
+  rationale: string;
+  status: KbSuggestionStatus;
+  created_at: string;
+  updated_at: string;
+}): KbSuggestionRecord {
+  return {
+    id: row.id,
+    topicId: row.topic_id,
+    subskillId: row.subskill_id,
+    entryType: row.entry_type,
+    subtype: row.subtype,
+    targetEntryId: row.target_entry_id,
+    proposedTitle: row.proposed_title,
+    rationale: row.rationale,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function generateUniqueKbEntrySlug(
+  db: Database.Database,
+  rawTitleOrSlug: string,
+  excludeId?: string
+): string {
+  const base = slugifyTitle(rawTitleOrSlug);
+  const checkStmt = db.prepare("SELECT id FROM kb_entries WHERE slug = ?");
+  const isFree = (candidate: string) => {
+    const hit = checkStmt.get(candidate) as { id: string } | undefined;
+    return !hit || hit.id === excludeId;
+  };
+  if (isFree(base)) return base;
+  for (let i = 2; i < 1000; i += 1) {
+    const candidate = `${base}-${i}`;
+    if (isFree(candidate)) return candidate;
+  }
+  return `${base}-${randomUUID().slice(0, 8)}`;
 }
 
 function buildSnippet(text: string): string {
@@ -426,7 +476,13 @@ export function createSqliteDataStore(
         .get() as { count: number };
 
       const kbRow = db
-        .prepare("SELECT COUNT(*) AS count FROM kb_articles")
+        .prepare("SELECT COUNT(*) AS count FROM kb_entries")
+        .get() as { count: number };
+
+      const suggestionRow = db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM kb_suggestions WHERE status = 'pending'"
+        )
         .get() as { count: number };
 
       return {
@@ -435,7 +491,8 @@ export function createSqliteDataStore(
         masteredTopicsCount: topicCounts.mastered ?? 0,
         dueCardsCount: dueRow.count ?? 0,
         readyCohortsCount: cohortRow.count ?? 0,
-        kbArticlesCount: kbRow.count ?? 0,
+        kbEntriesCount: kbRow.count ?? 0,
+        pendingKbSuggestionsCount: suggestionRow.count ?? 0,
       };
     },
 
@@ -1440,17 +1497,37 @@ export function createSqliteDataStore(
         cnt: number;
       }>;
 
-      const secRows = db
-        .prepare(`
-          SELECT ks.id AS section_id, ks.subskill_id, ka.slug AS article_slug
-          FROM kb_sections ks
-          JOIN kb_articles ka ON ka.id = ks.article_id
-          WHERE ks.subskill_id IS NOT NULL
-        `)
-        .all() as Array<{
-        section_id: string;
+      const entrySubRows = db
+        .prepare(
+          topicId
+            ? `SELECT subskill_id, COUNT(DISTINCT entry_id) AS cnt
+               FROM kb_entry_subskills
+               WHERE topic_id = ?
+               GROUP BY subskill_id`
+            : `SELECT subskill_id, COUNT(DISTINCT entry_id) AS cnt
+               FROM kb_entry_subskills
+               GROUP BY subskill_id`
+        )
+        .all(...(topicId ? [topicId] : [])) as Array<{
         subskill_id: string;
-        article_slug: string;
+        cnt: number;
+      }>;
+
+      const sugRows = db
+        .prepare(
+          topicId
+            ? `SELECT subskill_id, COUNT(*) AS cnt
+               FROM kb_suggestions
+               WHERE topic_id = ? AND status = 'pending' AND subskill_id IS NOT NULL
+               GROUP BY subskill_id`
+            : `SELECT subskill_id, COUNT(*) AS cnt
+               FROM kb_suggestions
+               WHERE status = 'pending' AND subskill_id IS NOT NULL
+               GROUP BY subskill_id`
+        )
+        .all(...(topicId ? [topicId] : [])) as Array<{
+        subskill_id: string;
+        cnt: number;
       }>;
 
       const cardsBySubskill = new Map<string, FlashcardRecord[]>();
@@ -1463,16 +1540,15 @@ export function createSqliteDataStore(
       const turnsBySubskill = new Map(
         turnRows.map((r) => [r.subskill_id, Number(r.cnt ?? 0)])
       );
-      const secBySubskill = new Map(
-        secRows.map((r) => [
-          r.subskill_id,
-          { sectionId: r.section_id, articleSlug: r.article_slug },
-        ])
+      const entriesBySubskill = new Map(
+        entrySubRows.map((r) => [r.subskill_id, Number(r.cnt ?? 0)])
+      );
+      const suggestionsBySubskill = new Map(
+        sugRows.map((r) => [r.subskill_id, Number(r.cnt ?? 0)])
       );
 
       return subskills.map((s) => {
         const mapped = mapSubskillRow(s);
-        const sec = secBySubskill.get(mapped.id);
         return {
           topicId: mapped.topicId,
           topicTitle: s.topic_title,
@@ -1484,208 +1560,96 @@ export function createSqliteDataStore(
           targetLevel: s.target_level,
           kbStatus: mapped.kbStatus,
           turnCount: turnsBySubskill.get(mapped.id) ?? 0,
-          articleSlug: sec?.articleSlug ?? null,
-          sectionId: sec?.sectionId ?? null,
+          kbEntryCount: entriesBySubskill.get(mapped.id) ?? 0,
+          pendingSuggestionCount: suggestionsBySubskill.get(mapped.id) ?? 0,
           activeCards: cardsBySubskill.get(mapped.id) ?? [],
         };
       });
     },
 
-    async upsertKbArticle(
-      input: UpsertKbArticleInput
-    ): Promise<KbArticleRecord> {
-      const now = new Date().toISOString();
-      const existing = db
-        .prepare("SELECT * FROM kb_articles WHERE topic_id = ?")
-        .get(input.topicId) as
-        | {
-            id: string;
-            topic_id: string;
-            slug: string;
-            title: string;
-            overview_markdown: string;
-            updated_at: string;
-          }
-        | undefined;
-
-      if (existing) {
-        const overview = input.overviewMarkdown ?? existing.overview_markdown;
-        db.prepare(`
-          UPDATE kb_articles
-          SET slug = ?, title = ?, overview_markdown = ?, updated_at = ?
-          WHERE id = ?
-        `).run(input.slug, input.title, overview, now, existing.id);
-        return {
-          id: existing.id,
-          topicId: existing.topic_id,
-          slug: input.slug,
-          title: input.title,
-          overviewMarkdown: overview,
-          updatedAt: now,
-        };
-      }
-
-      const id = input.id ?? randomUUID();
-      const overview = input.overviewMarkdown ?? "";
-      db.prepare(`
-        INSERT INTO kb_articles (id, topic_id, slug, title, overview_markdown, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(id, input.topicId, input.slug, input.title, overview, now);
-
-      return {
-        id,
-        topicId: input.topicId,
-        slug: input.slug,
-        title: input.title,
-        overviewMarkdown: overview,
-        updatedAt: now,
-      };
-    },
-
-    async listKbArticleSummaries(): Promise<KbArticleSummaryRecord[]> {
-      const rows = db
-        .prepare(`
-          SELECT
-            a.*,
-            (SELECT COUNT(*) FROM kb_sections ks WHERE ks.article_id = a.id) AS section_count,
-            (SELECT COUNT(*) FROM subskills s WHERE s.topic_id = a.topic_id AND s.kb_status = 'migrated') AS migrated_subskill_count,
-            (SELECT COUNT(*) FROM subskills s WHERE s.topic_id = a.topic_id) AS total_subskill_count
-          FROM kb_articles a
-          ORDER BY a.updated_at DESC
-        `)
-        .all() as Array<
-        Parameters<typeof mapKbArticleRow>[0] & {
-          section_count: number;
-          migrated_subskill_count: number;
-          total_subskill_count: number;
-        }
-      >;
-
-      return rows.map((r) => ({
-        ...mapKbArticleRow(r),
-        sectionCount: Number(r.section_count ?? 0),
-        migratedSubskillCount: Number(r.migrated_subskill_count ?? 0),
-        totalSubskillCount: Number(r.total_subskill_count ?? 0),
-      }));
-    },
-
-    async getKbArticleBySlug(
-      slug: string
-    ): Promise<{ article: KbArticleRecord; sections: KbSectionRecord[] } | null> {
-      const row = db
-        .prepare("SELECT * FROM kb_articles WHERE slug = ?")
-        .get(slug) as Parameters<typeof mapKbArticleRow>[0] | undefined;
-      if (!row) return null;
-      const secRows = db
-        .prepare(
-          "SELECT * FROM kb_sections WHERE article_id = ? ORDER BY sort_order ASC, updated_at ASC"
-        )
-        .all(row.id) as Array<Parameters<typeof mapKbSectionRow>[0]>;
-      return {
-        article: mapKbArticleRow(row),
-        sections: secRows.map(mapKbSectionRow),
-      };
-    },
-
-    async getKbArticleByTopicId(
-      topicId: string
-    ): Promise<{ article: KbArticleRecord; sections: KbSectionRecord[] } | null> {
-      const row = db
-        .prepare("SELECT * FROM kb_articles WHERE topic_id = ?")
-        .get(topicId) as Parameters<typeof mapKbArticleRow>[0] | undefined;
-      if (!row) return null;
-      const secRows = db
-        .prepare(
-          "SELECT * FROM kb_sections WHERE article_id = ? ORDER BY sort_order ASC, updated_at ASC"
-        )
-        .all(row.id) as Array<Parameters<typeof mapKbSectionRow>[0]>;
-      return {
-        article: mapKbArticleRow(row),
-        sections: secRows.map(mapKbSectionRow),
-      };
-    },
-
-    async getKbSectionById(sectionId: string): Promise<KbSectionRecord | null> {
-      const row = db
-        .prepare("SELECT * FROM kb_sections WHERE id = ?")
-        .get(sectionId) as Parameters<typeof mapKbSectionRow>[0] | undefined;
-      return row ? mapKbSectionRow(row) : null;
-    },
-
-    async upsertKbSection(
-      input: UpsertKbSectionInput
-    ): Promise<KbSectionRecord> {
+    async upsertKbEntry(input: UpsertKbEntryInput): Promise<KbEntryRecord> {
       const now = new Date().toISOString();
       const tx = db.transaction(() => {
         const existing = input.id
           ? (db
-              .prepare("SELECT * FROM kb_sections WHERE id = ?")
-              .get(input.id) as
-              | {
-                  id: string;
-                  article_id: string;
-                  subskill_id: string | null;
-                  sort_order: number;
-                  title: string;
-                  body_markdown: string;
-                  pitfalls_markdown: string;
-                  source_session_ids_json: string;
-                  source_card_ids_json: string;
-                  user_edited: number;
-                  last_synthesized_at: string | null;
-                  updated_at: string;
-                }
-              | undefined)
+              .prepare("SELECT * FROM kb_entries WHERE id = ?")
+              .get(input.id) as RawKbEntryRow | undefined)
           : undefined;
+
+        const entryId = existing?.id ?? input.id ?? randomUUID();
+        const slug = existing
+          ? input.slug
+            ? generateUniqueKbEntrySlug(db, input.slug, entryId)
+            : existing.slug
+          : generateUniqueKbEntrySlug(db, input.slug ?? input.title, entryId);
+
+        const topicId =
+          input.topicId !== undefined
+            ? input.topicId
+            : existing?.topic_id ?? null;
+        const subtype =
+          input.subtype !== undefined
+            ? input.subtype
+            : existing?.subtype ?? null;
+        const appliesToJson =
+          input.appliesToJson ?? existing?.applies_to_json ?? "[]";
+        const status = input.status ?? existing?.status ?? "published";
+        const confidence =
+          input.confidence ?? existing?.confidence ?? 0.85;
+        const sourceSessionIdsJson =
+          input.sourceSessionIdsJson ??
+          existing?.source_session_ids_json ??
+          "[]";
+        const sourceCardIdsJson =
+          input.sourceCardIdsJson ?? existing?.source_card_ids_json ?? "[]";
+        const userEdited =
+          input.userEdited !== undefined
+            ? input.userEdited
+            : existing
+              ? existing.user_edited === 1
+              : false;
+        const lastSynthesizedAt =
+          input.lastSynthesizedAt !== undefined
+            ? input.lastSynthesizedAt
+            : existing?.last_synthesized_at ?? now;
 
         if (existing) {
           db.prepare(`
-            INSERT INTO kb_revisions (
-              id, section_id, trigger_type, change_summary, snapshot_title,
-              snapshot_body_markdown, snapshot_pitfalls_markdown, created_at
+            INSERT INTO kb_entry_revisions (
+              id, entry_id, trigger_type, change_summary, snapshot_title,
+              snapshot_short_description, snapshot_body_json, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
           `).run(
             randomUUID(),
             existing.id,
-            input.revisionTrigger ?? (input.userEdited ? "user_edit" : "ai_merge"),
-            input.changeSummary ?? "Section updated",
+            input.revisionTrigger ?? (userEdited ? "user_edit" : "ai_merge"),
+            input.changeSummary ?? "KB entry regenerated",
             existing.title,
-            existing.body_markdown,
-            existing.pitfalls_markdown,
+            existing.short_description,
+            existing.body_json,
             now
           );
 
-          const pitfalls = input.pitfallsMarkdown ?? existing.pitfalls_markdown;
-          const sortOrder = input.sortOrder ?? existing.sort_order;
-          const subskillId =
-            input.subskillId !== undefined
-              ? input.subskillId
-              : existing.subskill_id;
-          const sourceSessionIdsJson =
-            input.sourceSessionIdsJson ?? existing.source_session_ids_json;
-          const sourceCardIdsJson =
-            input.sourceCardIdsJson ?? existing.source_card_ids_json;
-          const userEdited =
-            input.userEdited !== undefined
-              ? input.userEdited
-              : existing.user_edited === 1;
-          const lastSynthesizedAt =
-            input.lastSynthesizedAt !== undefined
-              ? input.lastSynthesizedAt
-              : existing.last_synthesized_at;
-
           db.prepare(`
-            UPDATE kb_sections
-            SET subskill_id = ?, sort_order = ?, title = ?, body_markdown = ?,
-                pitfalls_markdown = ?, source_session_ids_json = ?, source_card_ids_json = ?,
+            UPDATE kb_entries
+            SET topic_id = ?, entry_type = ?, subtype = ?, slug = ?, title = ?,
+                short_description = ?, applies_to_json = ?, body_json = ?,
+                search_text = ?, status = ?, confidence = ?,
+                source_session_ids_json = ?, source_card_ids_json = ?,
                 user_edited = ?, last_synthesized_at = ?, updated_at = ?
             WHERE id = ?
           `).run(
-            subskillId,
-            sortOrder,
+            topicId,
+            input.entryType,
+            subtype,
+            slug,
             input.title,
-            input.bodyMarkdown,
-            pitfalls,
+            input.shortDescription,
+            appliesToJson,
+            input.bodyJson,
+            input.searchText,
+            status,
+            confidence,
             sourceSessionIdsJson,
             sourceCardIdsJson,
             userEdited ? 1 : 0,
@@ -1693,195 +1657,370 @@ export function createSqliteDataStore(
             now,
             existing.id
           );
-
-          const updated = db
-            .prepare("SELECT * FROM kb_sections WHERE id = ?")
-            .get(existing.id) as Parameters<typeof mapKbSectionRow>[0];
-          return mapKbSectionRow(updated);
+        } else {
+          db.prepare(`
+            INSERT INTO kb_entries (
+              id, topic_id, entry_type, subtype, slug, title, short_description,
+              applies_to_json, body_json, search_text, status, confidence,
+              source_session_ids_json, source_card_ids_json, user_edited,
+              last_synthesized_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            entryId,
+            topicId,
+            input.entryType,
+            subtype,
+            slug,
+            input.title,
+            input.shortDescription,
+            appliesToJson,
+            input.bodyJson,
+            input.searchText,
+            status,
+            confidence,
+            sourceSessionIdsJson,
+            sourceCardIdsJson,
+            userEdited ? 1 : 0,
+            lastSynthesizedAt,
+            now,
+            now
+          );
         }
 
-        const id = input.id ?? randomUUID();
-        const pitfalls = input.pitfallsMarkdown ?? "";
-        const sortOrder = input.sortOrder ?? 0;
-        const subskillId = input.subskillId ?? null;
-        const sourceSessionIdsJson = input.sourceSessionIdsJson ?? "[]";
-        const sourceCardIdsJson = input.sourceCardIdsJson ?? "[]";
-        const userEdited = input.userEdited ?? false;
-        const lastSynthesizedAt = input.lastSynthesizedAt ?? null;
+        if (input.subskillLinks) {
+          if (!input.mergeSubskillLinks) {
+            db.prepare("DELETE FROM kb_entry_subskills WHERE entry_id = ?").run(
+              entryId
+            );
+          }
+          const insertSub = db.prepare(`
+            INSERT INTO kb_entry_subskills (entry_id, subskill_id, topic_id, sort_order)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(entry_id, subskill_id) DO UPDATE SET
+              topic_id = excluded.topic_id,
+              sort_order = excluded.sort_order
+          `);
+          for (const link of input.subskillLinks) {
+            insertSub.run(
+              entryId,
+              link.subskillId,
+              link.topicId,
+              link.sortOrder ?? 0
+            );
+          }
+        }
 
-        db.prepare(`
-          INSERT INTO kb_sections (
-            id, article_id, subskill_id, sort_order, title, body_markdown,
-            pitfalls_markdown, source_session_ids_json, source_card_ids_json,
-            user_edited, last_synthesized_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          id,
-          input.articleId,
-          subskillId,
-          sortOrder,
-          input.title,
-          input.bodyMarkdown,
-          pitfalls,
-          sourceSessionIdsJson,
-          sourceCardIdsJson,
-          userEdited ? 1 : 0,
-          lastSynthesizedAt,
-          now
-        );
+        if (input.outgoingLinks) {
+          db.prepare(
+            "DELETE FROM kb_entry_links WHERE from_entry_id = ?"
+          ).run(entryId);
+          const insertLink = db.prepare(`
+            INSERT INTO kb_entry_links (from_entry_id, to_entry_id, relation)
+            VALUES (?, ?, ?)
+            ON CONFLICT(from_entry_id, to_entry_id, relation) DO NOTHING
+          `);
+          for (const link of input.outgoingLinks) {
+            if (link.toEntryId !== entryId) {
+              insertLink.run(entryId, link.toEntryId, link.relation);
+            }
+          }
+        }
 
-        const inserted = db
-          .prepare("SELECT * FROM kb_sections WHERE id = ?")
-          .get(id) as Parameters<typeof mapKbSectionRow>[0];
-        return mapKbSectionRow(inserted);
+        const saved = db
+          .prepare("SELECT * FROM kb_entries WHERE id = ?")
+          .get(entryId) as RawKbEntryRow;
+        return mapKbEntryRow(saved);
       });
       return tx();
     },
 
-    async deleteKbSection(sectionId: string): Promise<boolean> {
+    async listKbEntries(
+      filter: ListKbEntriesFilter = {}
+    ): Promise<KbEntryRecord[]> {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+      if (filter.entryType) {
+        clauses.push("e.entry_type = ?");
+        params.push(filter.entryType);
+      }
+      if (filter.status) {
+        clauses.push("e.status = ?");
+        params.push(filter.status);
+      }
+      if (filter.topicId) {
+        clauses.push(
+          "(e.topic_id = ? OR EXISTS (SELECT 1 FROM kb_entry_subskills ks WHERE ks.entry_id = e.id AND ks.topic_id = ?))"
+        );
+        params.push(filter.topicId, filter.topicId);
+      }
+      if (filter.subskillId) {
+        clauses.push(
+          "EXISTS (SELECT 1 FROM kb_entry_subskills ks2 WHERE ks2.entry_id = e.id AND ks2.subskill_id = ?)"
+        );
+        params.push(filter.subskillId);
+      }
+      const whereSql =
+        clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const limit = filter.limit ?? 200;
+      params.push(limit);
+
+      const rows = db
+        .prepare(
+          `SELECT e.* FROM kb_entries e ${whereSql} ORDER BY e.updated_at DESC LIMIT ?`
+        )
+        .all(...params) as RawKbEntryRow[];
+      return rows.map(mapKbEntryRow);
+    },
+
+    async getKbEntryById(id: string): Promise<KbEntryRecord | null> {
+      const row = db
+        .prepare("SELECT * FROM kb_entries WHERE id = ?")
+        .get(id) as RawKbEntryRow | undefined;
+      return row ? mapKbEntryRow(row) : null;
+    },
+
+    async getKbEntryBySlug(slug: string): Promise<KbEntryRecord | null> {
+      const row = db
+        .prepare("SELECT * FROM kb_entries WHERE slug = ?")
+        .get(slug) as RawKbEntryRow | undefined;
+      return row ? mapKbEntryRow(row) : null;
+    },
+
+    async deleteKbEntry(entryId: string): Promise<boolean> {
       const res = db
-        .prepare("DELETE FROM kb_sections WHERE id = ?")
-        .run(sectionId);
+        .prepare("DELETE FROM kb_entries WHERE id = ?")
+        .run(entryId);
       return res.changes > 0;
     },
 
-    async listKbRevisionsByArticle(
-      articleId: string
-    ): Promise<KbRevisionWithSectionRecord[]> {
+    async listKbEntrySubskills(
+      filter: { entryId?: string; topicId?: string; subskillId?: string } = {}
+    ): Promise<KbEntrySubskillRecord[]> {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+      if (filter.entryId) {
+        clauses.push("entry_id = ?");
+        params.push(filter.entryId);
+      }
+      if (filter.topicId) {
+        clauses.push("topic_id = ?");
+        params.push(filter.topicId);
+      }
+      if (filter.subskillId) {
+        clauses.push("subskill_id = ?");
+        params.push(filter.subskillId);
+      }
+      const whereSql =
+        clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
       const rows = db
-        .prepare(`
-          SELECT r.*, s.title AS section_title
-          FROM kb_revisions r
-          JOIN kb_sections s ON s.id = r.section_id
-          WHERE s.article_id = ?
-          ORDER BY r.created_at DESC
-          LIMIT 100
-        `)
-        .all(articleId) as Array<{
-        id: string;
-        section_id: string;
-        section_title: string;
-        trigger_type: KbRevisionTrigger;
-        change_summary: string;
-        snapshot_title: string;
-        snapshot_body_markdown: string;
-        snapshot_pitfalls_markdown: string;
-        created_at: string;
+        .prepare(
+          `SELECT * FROM kb_entry_subskills ${whereSql} ORDER BY sort_order ASC`
+        )
+        .all(...params) as Array<{
+        entry_id: string;
+        subskill_id: string;
+        topic_id: string;
+        sort_order: number;
       }>;
       return rows.map((r) => ({
-        id: r.id,
-        sectionId: r.section_id,
-        sectionTitle: r.section_title,
-        triggerType: r.trigger_type,
-        changeSummary: r.change_summary,
-        snapshotTitle: r.snapshot_title,
-        snapshotBodyMarkdown: r.snapshot_body_markdown,
-        snapshotPitfallsMarkdown: r.snapshot_pitfalls_markdown,
-        createdAt: r.created_at,
+        entryId: r.entry_id,
+        subskillId: r.subskill_id,
+        topicId: r.topic_id,
+        sortOrder: r.sort_order,
       }));
     },
 
-    async restoreKbRevision(
-      sectionId: string,
-      revisionId: string
-    ): Promise<KbSectionRecord | null> {
+    async listKbEntryLinks(entryId: string): Promise<KbEntryLinkRecord[]> {
+      const rows = db
+        .prepare(
+          "SELECT * FROM kb_entry_links WHERE from_entry_id = ? OR to_entry_id = ?"
+        )
+        .all(entryId, entryId) as Array<{
+        from_entry_id: string;
+        to_entry_id: string;
+        relation: KbLinkRelation;
+      }>;
+      return rows.map((r) => ({
+        fromEntryId: r.from_entry_id,
+        toEntryId: r.to_entry_id,
+        relation: r.relation,
+      }));
+    },
+
+    async upsertKbSuggestions(
+      inputs: UpsertKbSuggestionInput[]
+    ): Promise<KbSuggestionRecord[]> {
+      if (inputs.length === 0) return [];
       const now = new Date().toISOString();
       const tx = db.transaction(() => {
-        const rev = db
+        const existingPending = db
           .prepare(
-            "SELECT * FROM kb_revisions WHERE id = ? AND section_id = ?"
+            "SELECT * FROM kb_suggestions WHERE topic_id = ? AND status = 'pending'"
           )
-          .get(revisionId, sectionId) as
-          | {
-              id: string;
-              section_id: string;
-              snapshot_title: string;
-              snapshot_body_markdown: string;
-              snapshot_pitfalls_markdown: string;
-            }
-          | undefined;
-        const sec = db
-          .prepare("SELECT * FROM kb_sections WHERE id = ?")
-          .get(sectionId) as
-          | {
-              id: string;
-              title: string;
-              body_markdown: string;
-              pitfalls_markdown: string;
-            }
-          | undefined;
-        if (!rev || !sec) return null;
+          .all(inputs[0].topicId) as Array<
+          Parameters<typeof mapKbSuggestionRow>[0]
+        >;
 
-        db.prepare(`
-          INSERT INTO kb_revisions (
-            id, section_id, trigger_type, change_summary, snapshot_title,
-            snapshot_body_markdown, snapshot_pitfalls_markdown, created_at
-          ) VALUES (?, ?, 'restore', ?, ?, ?, ?, ?)
-        `).run(
-          randomUUID(),
-          sectionId,
-          `Restored revision ${revisionId}`,
-          sec.title,
-          sec.body_markdown,
-          sec.pitfalls_markdown,
-          now
-        );
+        const insertStmt = db.prepare(`
+          INSERT INTO kb_suggestions (
+            id, topic_id, subskill_id, entry_type, subtype, target_entry_id,
+            proposed_title, rationale, status, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+        `);
 
-        db.prepare(`
-          UPDATE kb_sections
-          SET title = ?, body_markdown = ?, pitfalls_markdown = ?, updated_at = ?
-          WHERE id = ?
-        `).run(
-          rev.snapshot_title,
-          rev.snapshot_body_markdown,
-          rev.snapshot_pitfalls_markdown,
-          now,
-          sectionId
-        );
+        const created: KbSuggestionRecord[] = [];
+        for (const item of inputs) {
+          const titleKey = item.proposedTitle.trim().toLowerCase();
+          const duplicate = existingPending.find(
+            (e) =>
+              e.topic_id === item.topicId &&
+              e.entry_type === item.entryType &&
+              e.proposed_title.trim().toLowerCase() === titleKey
+          );
+          if (duplicate) continue;
 
-        const updated = db
-          .prepare("SELECT * FROM kb_sections WHERE id = ?")
-          .get(sectionId) as Parameters<typeof mapKbSectionRow>[0];
-        return mapKbSectionRow(updated);
+          const id = randomUUID();
+          insertStmt.run(
+            id,
+            item.topicId,
+            item.subskillId ?? null,
+            item.entryType,
+            item.subtype ?? null,
+            item.targetEntryId ?? null,
+            item.proposedTitle.trim(),
+            item.rationale.trim(),
+            now,
+            now
+          );
+          const rec: KbSuggestionRecord = {
+            id,
+            topicId: item.topicId,
+            subskillId: item.subskillId ?? null,
+            entryType: item.entryType,
+            subtype: item.subtype ?? null,
+            targetEntryId: item.targetEntryId ?? null,
+            proposedTitle: item.proposedTitle.trim(),
+            rationale: item.rationale.trim(),
+            status: "pending",
+            createdAt: now,
+            updatedAt: now,
+          };
+          existingPending.push({
+            id: rec.id,
+            topic_id: rec.topicId,
+            subskill_id: rec.subskillId,
+            entry_type: rec.entryType,
+            subtype: rec.subtype,
+            target_entry_id: rec.targetEntryId,
+            proposed_title: rec.proposedTitle,
+            rationale: rec.rationale,
+            status: rec.status,
+            created_at: rec.createdAt,
+            updated_at: rec.updatedAt,
+          });
+          created.push(rec);
+        }
+        return created;
       });
       return tx();
     },
 
-    async searchKb(query: string, limit = 20): Promise<KbSearchHit[]> {
+    async listKbSuggestions(
+      filter: {
+        topicId?: string;
+        subskillId?: string;
+        status?: KbSuggestionStatus;
+      } = {}
+    ): Promise<KbSuggestionRecord[]> {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+      if (filter.topicId) {
+        clauses.push("topic_id = ?");
+        params.push(filter.topicId);
+      }
+      if (filter.subskillId) {
+        clauses.push("subskill_id = ?");
+        params.push(filter.subskillId);
+      }
+      if (filter.status) {
+        clauses.push("status = ?");
+        params.push(filter.status);
+      }
+      const whereSql =
+        clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const rows = db
+        .prepare(
+          `SELECT * FROM kb_suggestions ${whereSql} ORDER BY created_at DESC LIMIT 200`
+        )
+        .all(...params) as Array<Parameters<typeof mapKbSuggestionRow>[0]>;
+      return rows.map(mapKbSuggestionRow);
+    },
+
+    async getKbSuggestionById(id: string): Promise<KbSuggestionRecord | null> {
+      const row = db
+        .prepare("SELECT * FROM kb_suggestions WHERE id = ?")
+        .get(id) as Parameters<typeof mapKbSuggestionRow>[0] | undefined;
+      return row ? mapKbSuggestionRow(row) : null;
+    },
+
+    async updateKbSuggestionStatus(
+      id: string,
+      status: KbSuggestionStatus,
+      targetEntryId?: string | null
+    ): Promise<KbSuggestionRecord | null> {
+      const now = new Date().toISOString();
+      if (targetEntryId !== undefined) {
+        db.prepare(
+          "UPDATE kb_suggestions SET status = ?, target_entry_id = ?, updated_at = ? WHERE id = ?"
+        ).run(status, targetEntryId, now, id);
+      } else {
+        db.prepare(
+          "UPDATE kb_suggestions SET status = ?, updated_at = ? WHERE id = ?"
+        ).run(status, now, id);
+      }
+      const row = db
+        .prepare("SELECT * FROM kb_suggestions WHERE id = ?")
+        .get(id) as Parameters<typeof mapKbSuggestionRow>[0] | undefined;
+      return row ? mapKbSuggestionRow(row) : null;
+    },
+
+    async searchKbEntries(
+      query: string,
+      options: { entryType?: KbEntryType; topicId?: string; limit?: number } = {}
+    ): Promise<KbSearchHitRecord[]> {
+      const limit = options.limit ?? 20;
       const parsed = parseSearchQuery(query);
       if (!parsed.raw.trim()) {
         return [];
       }
 
+      const scopeClauses: string[] = [];
+      const scopeParams: unknown[] = [];
+      if (options.entryType) {
+        scopeClauses.push("e.entry_type = ?");
+        scopeParams.push(options.entryType);
+      }
+      if (options.topicId) {
+        scopeClauses.push(
+          "(e.topic_id = ? OR EXISTS (SELECT 1 FROM kb_entry_subskills ks WHERE ks.entry_id = e.id AND ks.topic_id = ?))"
+        );
+        scopeParams.push(options.topicId, options.topicId);
+      }
+      const scopeSql =
+        scopeClauses.length > 0 ? `AND ${scopeClauses.join(" AND ")}` : "";
+
       if (parsed.isSymbolOnly) {
-        const likeRows = db
+        const rows = db
           .prepare(`
-            SELECT
-              'section' AS doc_kind,
-              a.id AS article_id,
-              a.slug AS article_slug,
-              a.title AS article_title,
-              s.id AS section_id,
-              s.title AS section_title,
-              s.body_markdown AS body_text
-            FROM kb_sections s
-            JOIN kb_articles a ON a.id = s.article_id
-            WHERE s.title LIKE ? ESCAPE '\\'
-               OR s.body_markdown LIKE ? ESCAPE '\\'
-               OR s.pitfalls_markdown LIKE ? ESCAPE '\\'
-               OR a.title LIKE ? ESCAPE '\\'
-            UNION ALL
-            SELECT
-              'overview' AS doc_kind,
-              a.id AS article_id,
-              a.slug AS article_slug,
-              a.title AS article_title,
-              NULL AS section_id,
-              NULL AS section_title,
-              a.overview_markdown AS body_text
-            FROM kb_articles a
-            WHERE a.title LIKE ? ESCAPE '\\'
-               OR a.overview_markdown LIKE ? ESCAPE '\\'
+            SELECT e.id AS entry_id, e.entry_type, e.subtype, e.slug, e.title,
+                   e.short_description, e.topic_id, e.search_text
+            FROM kb_entries e
+            WHERE (e.title LIKE ? ESCAPE '\\'
+                OR e.short_description LIKE ? ESCAPE '\\'
+                OR e.applies_to_json LIKE ? ESCAPE '\\'
+                OR e.search_text LIKE ? ESCAPE '\\')
+              ${scopeSql}
+            ORDER BY e.updated_at DESC
             LIMIT ?
           `)
           .all(
@@ -1889,27 +2028,27 @@ export function createSqliteDataStore(
             parsed.escapedLikePattern,
             parsed.escapedLikePattern,
             parsed.escapedLikePattern,
-            parsed.escapedLikePattern,
-            parsed.escapedLikePattern,
+            ...scopeParams,
             limit
           ) as Array<{
-          doc_kind: "section" | "overview";
-          article_id: string;
-          article_slug: string;
-          article_title: string;
-          section_id: string | null;
-          section_title: string | null;
-          body_text: string;
+          entry_id: string;
+          entry_type: KbEntryType;
+          subtype: KbEntrySubtype | null;
+          slug: string;
+          title: string;
+          short_description: string;
+          topic_id: string | null;
+          search_text: string;
         }>;
-
-        return likeRows.map((row) => ({
-          docKind: row.doc_kind,
-          articleId: row.article_id,
-          articleSlug: row.article_slug,
-          articleTitle: row.article_title,
-          sectionId: row.section_id,
-          sectionTitle: row.section_title,
-          snippet: buildSnippet(row.body_text),
+        return rows.map((row) => ({
+          entryId: row.entry_id,
+          entryType: row.entry_type,
+          subtype: row.subtype,
+          slug: row.slug,
+          title: row.title,
+          shortDescription: row.short_description,
+          topicId: row.topic_id,
+          snippet: buildSnippet(row.short_description || row.search_text),
           score: 1,
         }));
       }
@@ -1917,12 +2056,9 @@ export function createSqliteDataStore(
       const rawTerms = parsed.raw
         .trim()
         .split(/\s+/)
-        .map((t) => t.replace(/[^A-Za-z0-9_-]/g, ""))
+        .map((t) => t.replace(/[^A-Za-z0-9_./:-]/g, ""))
         .filter((t) => t.length >= 2);
-      const matchTerms =
-        rawTerms.length > 0
-          ? rawTerms
-          : parsed.exactTokens;
+      const matchTerms = rawTerms.length > 0 ? rawTerms : parsed.exactTokens;
       if (matchTerms.length === 0) {
         return [];
       }
@@ -1934,73 +2070,45 @@ export function createSqliteDataStore(
       const ftsRows = db
         .prepare(`
           SELECT
-            a.id AS article_id,
-            f.article_slug AS article_slug,
-            f.article_title AS article_title,
-            f.section_id AS section_id,
-            f.section_title AS section_title,
-            f.body_markdown AS body_markdown,
-            -bm25(kb_search_fts, 4.0, 3.0, 1.0, 1.5) AS rank_score
-          FROM kb_search_fts f
-          JOIN kb_articles a ON a.slug = f.article_slug
-          WHERE kb_search_fts MATCH ?
+            e.id AS entry_id,
+            e.entry_type,
+            e.subtype,
+            e.slug,
+            e.title,
+            e.short_description,
+            e.topic_id,
+            e.search_text,
+            -bm25(kb_entries_fts, 4.0, 2.5, 1.0) AS rank_score
+          FROM kb_entries_fts f
+          JOIN kb_entries e ON e.id = f.entry_id
+          WHERE kb_entries_fts MATCH ?
+            ${scopeSql}
           ORDER BY rank_score DESC
           LIMIT ?
         `)
-        .all(ftsExpr, limit) as Array<{
-        article_id: string;
-        article_slug: string;
-        article_title: string;
-        section_id: string;
-        section_title: string;
-        body_markdown: string;
+        .all(ftsExpr, ...scopeParams, limit) as Array<{
+        entry_id: string;
+        entry_type: KbEntryType;
+        subtype: KbEntrySubtype | null;
+        slug: string;
+        title: string;
+        short_description: string;
+        topic_id: string | null;
+        search_text: string;
         rank_score: number;
       }>;
 
-      const sectionHits: KbSearchHit[] = ftsRows.map((row) => ({
-        docKind: "section",
-        articleId: row.article_id,
-        articleSlug: row.article_slug,
-        articleTitle: row.article_title,
-        sectionId: row.section_id,
-        sectionTitle: row.section_title,
-        snippet: buildSnippet(row.body_markdown),
+      return ftsRows.map((row) => ({
+        entryId: row.entry_id,
+        entryType: row.entry_type,
+        subtype: row.subtype,
+        slug: row.slug,
+        title: row.title,
+        shortDescription: row.short_description,
+        topicId: row.topic_id,
+        snippet: buildSnippet(row.short_description || row.search_text),
         score: Number(row.rank_score ?? 1),
       }));
-
-      // Include overview / article-title matches for full parity with DSQL search
-      const seenArticleIds = new Set(
-        sectionHits.map((h) => `${h.docKind}:${h.articleId}`)
-      );
-      const overviewCandidates = db
-        .prepare(
-          "SELECT id, slug, title, overview_markdown FROM kb_articles ORDER BY updated_at DESC LIMIT 50"
-        )
-        .all() as Array<{
-        id: string;
-        slug: string;
-        title: string;
-        overview_markdown: string;
-      }>;
-      const overviewHits: KbSearchHit[] = [];
-      for (const art of overviewCandidates) {
-        if (seenArticleIds.has(`overview:${art.id}`)) continue;
-        const haystack = `${art.title} ${art.overview_markdown}`.toLowerCase();
-        if (matchTerms.some((term) => haystack.includes(term.toLowerCase()))) {
-          overviewHits.push({
-            docKind: "overview",
-            articleId: art.id,
-            articleSlug: art.slug,
-            articleTitle: art.title,
-            sectionId: null,
-            sectionTitle: null,
-            snippet: buildSnippet(art.overview_markdown || art.title),
-            score: 0.75,
-          });
-        }
-      }
-
-      return [...sectionHits, ...overviewHits].slice(0, limit);
     },
 
     async exportSnapshot(): Promise<SkillingSnapshot> {
@@ -2182,41 +2290,75 @@ export function createSqliteDataStore(
         reviewedAt: r.reviewed_at,
       }));
 
-      const kbArticles = (
+      const kbEntries = (
         db
-          .prepare("SELECT * FROM kb_articles ORDER BY updated_at ASC")
-          .all() as Array<Parameters<typeof mapKbArticleRow>[0]>
-      ).map(mapKbArticleRow);
+          .prepare("SELECT * FROM kb_entries ORDER BY created_at ASC")
+          .all() as RawKbEntryRow[]
+      ).map(mapKbEntryRow);
 
-      const kbSections = (
+      const kbEntrySubskills = (
         db
-          .prepare("SELECT * FROM kb_sections ORDER BY article_id ASC, sort_order ASC")
-          .all() as Array<Parameters<typeof mapKbSectionRow>[0]>
-      ).map(mapKbSectionRow);
+          .prepare(
+            "SELECT * FROM kb_entry_subskills ORDER BY entry_id ASC, sort_order ASC"
+          )
+          .all() as Array<{
+          entry_id: string;
+          subskill_id: string;
+          topic_id: string;
+          sort_order: number;
+        }>
+      ).map((r) => ({
+        entryId: r.entry_id,
+        subskillId: r.subskill_id,
+        topicId: r.topic_id,
+        sortOrder: r.sort_order,
+      }));
 
-      const kbRevisions = (
+      const kbEntryLinks = (
         db
-          .prepare("SELECT * FROM kb_revisions ORDER BY created_at ASC")
+          .prepare(
+            "SELECT * FROM kb_entry_links ORDER BY from_entry_id ASC, to_entry_id ASC"
+          )
+          .all() as Array<{
+          from_entry_id: string;
+          to_entry_id: string;
+          relation: KbLinkRelation;
+        }>
+      ).map((r) => ({
+        fromEntryId: r.from_entry_id,
+        toEntryId: r.to_entry_id,
+        relation: r.relation,
+      }));
+
+      const kbEntryRevisions = (
+        db
+          .prepare("SELECT * FROM kb_entry_revisions ORDER BY created_at ASC")
           .all() as Array<{
           id: string;
-          section_id: string;
+          entry_id: string;
           trigger_type: KbRevisionTrigger;
           change_summary: string;
           snapshot_title: string;
-          snapshot_body_markdown: string;
-          snapshot_pitfalls_markdown: string;
+          snapshot_short_description: string;
+          snapshot_body_json: string;
           created_at: string;
         }>
       ).map((r) => ({
         id: r.id,
-        sectionId: r.section_id,
+        entryId: r.entry_id,
         triggerType: r.trigger_type,
         changeSummary: r.change_summary,
         snapshotTitle: r.snapshot_title,
-        snapshotBodyMarkdown: r.snapshot_body_markdown,
-        snapshotPitfallsMarkdown: r.snapshot_pitfalls_markdown,
+        snapshotShortDescription: r.snapshot_short_description,
+        snapshotBodyJson: r.snapshot_body_json,
         createdAt: r.created_at,
       }));
+
+      const kbSuggestions = (
+        db
+          .prepare("SELECT * FROM kb_suggestions ORDER BY created_at ASC")
+          .all() as Array<Parameters<typeof mapKbSuggestionRow>[0]>
+      ).map(mapKbSuggestionRow);
 
       const appSettings = stripSecretSettings(
         (
@@ -2237,7 +2379,7 @@ export function createSqliteDataStore(
       );
 
       return {
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         topics,
         subskills,
@@ -2246,9 +2388,11 @@ export function createSqliteDataStore(
         misconceptions,
         flashcards,
         cardReviews,
-        kbArticles,
-        kbSections,
-        kbRevisions,
+        kbEntries,
+        kbEntrySubskills,
+        kbEntryLinks,
+        kbEntryRevisions,
+        kbSuggestions,
         appSettings,
       };
     },
@@ -2257,9 +2401,11 @@ export function createSqliteDataStore(
       const safeSettings = stripSecretSettings(snapshot.appSettings);
       const tx = db.transaction(() => {
         db.exec(`
-          DELETE FROM kb_revisions;
-          DELETE FROM kb_sections;
-          DELETE FROM kb_articles;
+          DELETE FROM kb_suggestions;
+          DELETE FROM kb_entry_revisions;
+          DELETE FROM kb_entry_links;
+          DELETE FROM kb_entry_subskills;
+          DELETE FROM kb_entries;
           DELETE FROM card_reviews;
           DELETE FROM flashcards;
           DELETE FROM misconceptions;
@@ -2429,61 +2575,91 @@ export function createSqliteDataStore(
           );
         }
 
-        const insertArticle = db.prepare(`
-          INSERT INTO kb_articles (id, topic_id, slug, title, overview_markdown, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?)
+        const insertEntry = db.prepare(`
+          INSERT INTO kb_entries (
+            id, topic_id, entry_type, subtype, slug, title, short_description,
+            applies_to_json, body_json, search_text, status, confidence,
+            source_session_ids_json, source_card_ids_json, user_edited,
+            last_synthesized_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
-        for (const a of snapshot.kbArticles) {
-          insertArticle.run(
-            a.id,
-            a.topicId,
-            a.slug,
-            a.title,
-            a.overviewMarkdown,
-            a.updatedAt
+        for (const e of snapshot.kbEntries) {
+          insertEntry.run(
+            e.id,
+            e.topicId,
+            e.entryType,
+            e.subtype,
+            e.slug,
+            e.title,
+            e.shortDescription,
+            e.appliesToJson,
+            e.bodyJson,
+            e.searchText,
+            e.status,
+            e.confidence,
+            e.sourceSessionIdsJson,
+            e.sourceCardIdsJson,
+            e.userEdited ? 1 : 0,
+            e.lastSynthesizedAt,
+            e.createdAt,
+            e.updatedAt
           );
         }
 
-        const insertSection = db.prepare(`
-          INSERT INTO kb_sections (
-            id, article_id, subskill_id, sort_order, title, body_markdown,
-            pitfalls_markdown, source_session_ids_json, source_card_ids_json,
-            user_edited, last_synthesized_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        const insertEntrySubskill = db.prepare(`
+          INSERT INTO kb_entry_subskills (entry_id, subskill_id, topic_id, sort_order)
+          VALUES (?, ?, ?, ?)
         `);
-        for (const s of snapshot.kbSections) {
-          insertSection.run(
-            s.id,
-            s.articleId,
-            s.subskillId,
-            s.sortOrder,
-            s.title,
-            s.bodyMarkdown,
-            s.pitfallsMarkdown,
-            s.sourceSessionIdsJson,
-            s.sourceCardIdsJson,
-            s.userEdited ? 1 : 0,
-            s.lastSynthesizedAt,
-            s.updatedAt
-          );
+        for (const s of snapshot.kbEntrySubskills) {
+          insertEntrySubskill.run(s.entryId, s.subskillId, s.topicId, s.sortOrder);
+        }
+
+        const insertEntryLink = db.prepare(`
+          INSERT INTO kb_entry_links (from_entry_id, to_entry_id, relation)
+          VALUES (?, ?, ?)
+        `);
+        for (const l of snapshot.kbEntryLinks) {
+          insertEntryLink.run(l.fromEntryId, l.toEntryId, l.relation);
         }
 
         const insertRevision = db.prepare(`
-          INSERT INTO kb_revisions (
-            id, section_id, trigger_type, change_summary, snapshot_title,
-            snapshot_body_markdown, snapshot_pitfalls_markdown, created_at
+          INSERT INTO kb_entry_revisions (
+            id, entry_id, trigger_type, change_summary, snapshot_title,
+            snapshot_short_description, snapshot_body_json, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         `);
-        for (const r of snapshot.kbRevisions) {
+        for (const r of snapshot.kbEntryRevisions) {
           insertRevision.run(
             r.id,
-            r.sectionId,
+            r.entryId,
             r.triggerType,
             r.changeSummary,
             r.snapshotTitle,
-            r.snapshotBodyMarkdown,
-            r.snapshotPitfallsMarkdown,
+            r.snapshotShortDescription,
+            r.snapshotBodyJson,
             r.createdAt
+          );
+        }
+
+        const insertSuggestion = db.prepare(`
+          INSERT INTO kb_suggestions (
+            id, topic_id, subskill_id, entry_type, subtype, target_entry_id,
+            proposed_title, rationale, status, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const sg of snapshot.kbSuggestions) {
+          insertSuggestion.run(
+            sg.id,
+            sg.topicId,
+            sg.subskillId,
+            sg.entryType,
+            sg.subtype,
+            sg.targetEntryId,
+            sg.proposedTitle,
+            sg.rationale,
+            sg.status,
+            sg.createdAt,
+            sg.updatedAt
           );
         }
 

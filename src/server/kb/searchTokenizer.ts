@@ -1,11 +1,26 @@
+import type { KbEntryType } from "../../shared/contracts.js";
+
 export interface SearchableDocFields {
   articleTitle?: string;
   sectionTitle?: string;
+  shortDescription?: string;
+  appliesTo?: string;
   overview?: string;
   pitfalls?: string;
   cardFronts?: string;
   body?: string;
 }
+
+const FIELD_WEIGHTS: Record<keyof SearchableDocFields, number> = {
+  articleTitle: 4.0,
+  sectionTitle: 3.0,
+  shortDescription: 2.5,
+  appliesTo: 2.0,
+  overview: 2.0,
+  pitfalls: 1.5,
+  cardFronts: 1.2,
+  body: 1.0,
+};
 
 export interface IndexedSearchToken {
   token: string;
@@ -24,15 +39,6 @@ export interface ParsedSearchQuery {
   isSymbolOnly: boolean;
   escapedLikePattern: string;
 }
-
-const FIELD_WEIGHTS: Record<keyof SearchableDocFields, number> = {
-  articleTitle: 4.0,
-  sectionTitle: 3.0,
-  overview: 2.0,
-  pitfalls: 1.5,
-  cardFronts: 1.2,
-  body: 1.0,
-};
 
 const STOPWORDS = new Set([
   "a",
@@ -438,4 +444,38 @@ export function parseSearchQuery(rawQuery: string): ParsedSearchQuery {
     isSymbolOnly,
     escapedLikePattern,
   };
+}
+
+const TYPED_QUERY_PREFIX_MAP: Record<string, KbEntryType> = {
+  task: "task",
+  tasks: "task",
+  concept: "concept",
+  concepts: "concept",
+  ref: "reference",
+  reference: "reference",
+  references: "reference",
+  glossary: "glossary",
+  gloss: "glossary",
+};
+
+/**
+ * Extracts an optional leading type filter (`ref: ip route`, `task: gateway`,
+ * `concept: route`, `glossary: lacp`) from a KB search string.
+ */
+export function parseTypedKbQuery(rawQuery: string): {
+  entryTypeFilter?: KbEntryType;
+  textQuery: string;
+} {
+  const trimmed = rawQuery.trim();
+  const match = /^([a-zA-Z]+):\s*(.*)$/.exec(trimmed);
+  if (match) {
+    const mapped = TYPED_QUERY_PREFIX_MAP[match[1].toLowerCase()];
+    if (mapped) {
+      return {
+        entryTypeFilter: mapped,
+        textQuery: match[2].trim(),
+      };
+    }
+  }
+  return { textQuery: trimmed };
 }

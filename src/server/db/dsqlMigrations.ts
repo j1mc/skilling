@@ -301,6 +301,171 @@ export const DSQL_MIGRATIONS: ReadonlyArray<DsqlMigrationEntry> = [
       updated_at TEXT NOT NULL
     )`,
   },
+  {
+    name: "029_drop_kb_search_tokens",
+    sql: "DROP TABLE IF EXISTS kb_search_tokens",
+  },
+  {
+    name: "030_drop_kb_revisions",
+    sql: "DROP TABLE IF EXISTS kb_revisions",
+  },
+  {
+    name: "031_drop_kb_sections",
+    sql: "DROP TABLE IF EXISTS kb_sections",
+  },
+  {
+    name: "032_drop_kb_articles",
+    sql: "DROP TABLE IF EXISTS kb_articles",
+  },
+  {
+    name: "033_create_kb_entries",
+    sql: `CREATE TABLE IF NOT EXISTS kb_entries (
+      id TEXT PRIMARY KEY,
+      topic_id TEXT,
+      entry_type TEXT NOT NULL CHECK (
+        entry_type IN ('task', 'concept', 'reference', 'glossary')
+      ),
+      subtype TEXT,
+      slug TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      short_description TEXT NOT NULL DEFAULT '',
+      applies_to_json TEXT NOT NULL DEFAULT '[]',
+      body_json TEXT NOT NULL,
+      search_text TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'published' CHECK (
+        status IN ('draft', 'published')
+      ),
+      confidence DOUBLE PRECISION NOT NULL DEFAULT 0.85,
+      source_session_ids_json TEXT NOT NULL DEFAULT '[]',
+      source_card_ids_json TEXT NOT NULL DEFAULT '[]',
+      user_edited INTEGER NOT NULL DEFAULT 0 CHECK (user_edited IN (0, 1)),
+      last_synthesized_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+  },
+  {
+    name: "034_idx_kb_entries_type_updated",
+    isAsyncIndex: true,
+    sql: `CREATE INDEX ASYNC IF NOT EXISTS idx_kb_entries_type_updated
+      ON kb_entries (entry_type, updated_at)`,
+  },
+  {
+    name: "035_idx_kb_entries_topic_type",
+    isAsyncIndex: true,
+    sql: `CREATE INDEX ASYNC IF NOT EXISTS idx_kb_entries_topic_type
+      ON kb_entries (topic_id, entry_type)`,
+  },
+  {
+    name: "036_create_kb_entry_subskills",
+    sql: `CREATE TABLE IF NOT EXISTS kb_entry_subskills (
+      entry_id TEXT NOT NULL,
+      subskill_id TEXT NOT NULL,
+      topic_id TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (entry_id, subskill_id)
+    )`,
+  },
+  {
+    name: "037_idx_kb_entry_subskills_subskill",
+    isAsyncIndex: true,
+    sql: `CREATE INDEX ASYNC IF NOT EXISTS idx_kb_entry_subskills_subskill
+      ON kb_entry_subskills (subskill_id)`,
+  },
+  {
+    name: "038_idx_kb_entry_subskills_topic",
+    isAsyncIndex: true,
+    sql: `CREATE INDEX ASYNC IF NOT EXISTS idx_kb_entry_subskills_topic
+      ON kb_entry_subskills (topic_id)`,
+  },
+  {
+    name: "039_create_kb_entry_links",
+    sql: `CREATE TABLE IF NOT EXISTS kb_entry_links (
+      from_entry_id TEXT NOT NULL,
+      to_entry_id TEXT NOT NULL,
+      relation TEXT NOT NULL CHECK (
+        relation IN ('see_also', 'uses', 'explains', 'defines')
+      ),
+      PRIMARY KEY (from_entry_id, to_entry_id, relation)
+    )`,
+  },
+  {
+    name: "040_idx_kb_entry_links_to",
+    isAsyncIndex: true,
+    sql: `CREATE INDEX ASYNC IF NOT EXISTS idx_kb_entry_links_to
+      ON kb_entry_links (to_entry_id)`,
+  },
+  {
+    name: "041_create_kb_entry_revisions",
+    sql: `CREATE TABLE IF NOT EXISTS kb_entry_revisions (
+      id TEXT PRIMARY KEY,
+      entry_id TEXT NOT NULL,
+      trigger_type TEXT NOT NULL CHECK (
+        trigger_type IN ('ai_initial', 'ai_merge', 'user_edit', 'restore')
+      ),
+      change_summary TEXT NOT NULL DEFAULT '',
+      snapshot_title TEXT NOT NULL,
+      snapshot_short_description TEXT NOT NULL DEFAULT '',
+      snapshot_body_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+  },
+  {
+    name: "042_idx_kb_entry_revisions_entry_time",
+    isAsyncIndex: true,
+    sql: `CREATE INDEX ASYNC IF NOT EXISTS idx_kb_entry_revisions_entry_time
+      ON kb_entry_revisions (entry_id, created_at)`,
+  },
+  {
+    name: "043_create_kb_suggestions",
+    sql: `CREATE TABLE IF NOT EXISTS kb_suggestions (
+      id TEXT PRIMARY KEY,
+      topic_id TEXT NOT NULL,
+      subskill_id TEXT,
+      entry_type TEXT NOT NULL CHECK (
+        entry_type IN ('task', 'concept', 'reference', 'glossary')
+      ),
+      subtype TEXT,
+      target_entry_id TEXT,
+      proposed_title TEXT NOT NULL,
+      rationale TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (
+        status IN ('pending', 'generated', 'dismissed')
+      ),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+  },
+  {
+    name: "044_idx_kb_suggestions_topic_status",
+    isAsyncIndex: true,
+    sql: `CREATE INDEX ASYNC IF NOT EXISTS idx_kb_suggestions_topic_status
+      ON kb_suggestions (topic_id, status)`,
+  },
+  {
+    name: "045_create_kb_search_tokens_v2",
+    sql: `CREATE TABLE IF NOT EXISTS kb_search_tokens (
+      token TEXT NOT NULL,
+      entry_id TEXT NOT NULL,
+      entry_type TEXT NOT NULL CHECK (
+        entry_type IN ('task', 'concept', 'reference', 'glossary')
+      ),
+      score DOUBLE PRECISION NOT NULL,
+      PRIMARY KEY (token, entry_id)
+    )`,
+  },
+  {
+    name: "046_idx_kb_search_tokens_entry",
+    isAsyncIndex: true,
+    sql: `CREATE INDEX ASYNC IF NOT EXISTS idx_kb_search_tokens_entry
+      ON kb_search_tokens (entry_id)`,
+  },
+  {
+    name: "047_reset_subskill_kb_status",
+    sql: `UPDATE subskills
+      SET kb_status = 'locked'
+      WHERE kb_status IN ('migrated', 'update_pending')`,
+  },
 ];
 
 async function waitForAsyncIndexJob(
@@ -438,9 +603,11 @@ export async function ensureAppRuntimeRoles(
     "misconceptions",
     "flashcards",
     "card_reviews",
-    "kb_articles",
-    "kb_sections",
-    "kb_revisions",
+    "kb_entries",
+    "kb_entry_subskills",
+    "kb_entry_links",
+    "kb_entry_revisions",
+    "kb_suggestions",
     "kb_search_tokens",
     "app_settings",
   ].join(", ");

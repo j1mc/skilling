@@ -132,24 +132,18 @@ export function ReviewStudyPage() {
           });
         }
 
-        if (res.graduatedSection) {
+        if (res.cohortReadyForKb) {
           toast({
-            body: `Graduated "${res.graduatedSection.sectionTitle}" into Knowledgebase!`,
+            body: `Cohort "${currentCard.subskillTitle}" reached 100% retention — ready for KB planning!`,
             endContent: (
               <Button
-                label="View in KB"
+                label="Open Topic Hub"
                 size="sm"
                 variant="secondary"
-                href={`/kb/${res.graduatedSection.articleSlug}?section=${res.graduatedSection.sectionId}`}
+                href={`/kb/topics/${currentCard.topicSlug}`}
               />
             ),
-            uniqueID: `graduated-${res.graduatedSection.sectionId}`,
-          });
-        } else if (res.graduationError) {
-          toast({
-            type: "error",
-            body: res.graduationError,
-            uniqueID: `grad-err-${currentCard.subskillId}`,
+            uniqueID: `cohort-ready-${currentCard.subskillId}`,
           });
         }
 
@@ -298,7 +292,7 @@ export function ReviewStudyPage() {
                     }
                     description={
                       totalInitial > 0
-                        ? `Reviewed ${completedCount} flashcard${completedCount === 1 ? "" : "s"}. Cohorts reaching 100% threshold graduate automatically to your Topic Knowledgebase.`
+                        ? `Reviewed ${completedCount} flashcard${completedCount === 1 ? "" : "s"}. Cohorts reaching 100% threshold become ready for structured KB page generation.`
                         : "All active flashcards are scheduled ahead. Explore your Knowledgebase or open Socratic Studio."
                     }
                     icon={<Icon icon={SparklesIcon} size="lg" />}

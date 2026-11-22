@@ -4,7 +4,12 @@ import type {
   CardType,
   CreateTopicInput,
   FsrsState,
+  KbEntryStatus,
+  KbEntrySubtype,
+  KbEntryType,
+  KbLinkRelation,
   KbRevisionTrigger,
+  KbSuggestionStatus,
   SessionStatus,
   SubskillKbStatus,
   TopicSummary,
@@ -32,12 +37,14 @@ import type {
   DataStore,
   FlashcardRecord,
   FlashcardWithContextRecord,
-  KbArticleRecord,
-  KbArticleSummaryRecord,
-  KbRevisionWithSectionRecord,
-  KbSectionRecord,
-  KbSearchHit,
+  KbEntryLinkRecord,
+  KbEntryRecord,
+  KbEntryRevisionRecord,
+  KbEntrySubskillRecord,
+  KbSearchHitRecord,
+  KbSuggestionRecord,
   ListFlashcardsFilter,
+  ListKbEntriesFilter,
   MessageRecord,
   MisconceptionRecord,
   RecordFlashcardReviewInput,
@@ -48,8 +55,8 @@ import type {
   UpdateFlashcardInput,
   UpdateSessionRecordInput,
   UpdateTopicRecordInput,
-  UpsertKbArticleInput,
-  UpsertKbSectionInput,
+  UpsertKbEntryInput,
+  UpsertKbSuggestionInput,
   UpsertMisconceptionInput,
   UpsertSubskillInput,
   WorkspaceOverviewCounts,
@@ -250,52 +257,101 @@ function mapSubskillRow(row: {
   };
 }
 
-function mapKbArticleRow(row: {
+interface RawDsqlKbEntryRow {
   id: string;
-  topic_id: string;
+  topic_id: string | null;
+  entry_type: KbEntryType;
+  subtype: KbEntrySubtype | null;
   slug: string;
   title: string;
-  overview_markdown: string;
-  updated_at: string;
-}): KbArticleRecord {
-  return {
-    id: row.id,
-    topicId: row.topic_id,
-    slug: row.slug,
-    title: row.title,
-    overviewMarkdown: row.overview_markdown,
-    updatedAt: row.updated_at,
-  };
-}
-
-function mapKbSectionRow(row: {
-  id: string;
-  article_id: string;
-  subskill_id: string | null;
-  sort_order: number;
-  title: string;
-  body_markdown: string;
-  pitfalls_markdown: string;
+  short_description: string;
+  applies_to_json: string;
+  body_json: string;
+  search_text: string;
+  status: KbEntryStatus;
+  confidence: number;
   source_session_ids_json: string;
   source_card_ids_json: string;
   user_edited: number;
   last_synthesized_at: string | null;
+  created_at: string;
   updated_at: string;
-}): KbSectionRecord {
+}
+
+function mapDsqlKbEntryRow(row: RawDsqlKbEntryRow): KbEntryRecord {
   return {
     id: row.id,
-    articleId: row.article_id,
-    subskillId: row.subskill_id,
-    sortOrder: Number(row.sort_order),
+    topicId: row.topic_id,
+    entryType: row.entry_type,
+    subtype: row.subtype,
+    slug: row.slug,
     title: row.title,
-    bodyMarkdown: row.body_markdown,
-    pitfallsMarkdown: row.pitfalls_markdown,
+    shortDescription: row.short_description,
+    appliesToJson: row.applies_to_json,
+    bodyJson: row.body_json,
+    searchText: row.search_text,
+    status: row.status,
+    confidence: Number(row.confidence ?? 0.85),
     sourceSessionIdsJson: row.source_session_ids_json,
     sourceCardIdsJson: row.source_card_ids_json,
     userEdited: Number(row.user_edited) === 1,
     lastSynthesizedAt: row.last_synthesized_at,
+    createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+function mapDsqlKbSuggestionRow(row: {
+  id: string;
+  topic_id: string;
+  subskill_id: string | null;
+  entry_type: KbEntryType;
+  subtype: KbEntrySubtype | null;
+  target_entry_id: string | null;
+  proposed_title: string;
+  rationale: string;
+  status: KbSuggestionStatus;
+  created_at: string;
+  updated_at: string;
+}): KbSuggestionRecord {
+  return {
+    id: row.id,
+    topicId: row.topic_id,
+    subskillId: row.subskill_id,
+    entryType: row.entry_type,
+    subtype: row.subtype,
+    targetEntryId: row.target_entry_id,
+    proposedTitle: row.proposed_title,
+    rationale: row.rationale,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function parseAppliesToText(appliesToJson: string): string {
+  try {
+    const parsed: unknown = JSON.parse(appliesToJson);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === "string").join(" ")
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+function computeKbEntryTokens(entry: {
+  title: string;
+  shortDescription: string;
+  appliesToJson: string;
+  searchText: string;
+}) {
+  return indexDocumentTokens({
+    sectionTitle: entry.title,
+    shortDescription: entry.shortDescription,
+    appliesTo: parseAppliesToText(entry.appliesToJson),
+    body: entry.searchText,
+  });
 }
 
 const TOPIC_SUMMARY_SELECT = `
@@ -330,18 +386,16 @@ const TOPIC_SUMMARY_SELECT = `
   FROM topics t
 `;
 
-async function replaceDocSearchTokens(
+async function replaceEntrySearchTokens(
   client: DsqlTransactionClient,
   params: {
-    docId: string;
-    docKind: "section" | "overview";
-    articleId: string;
-    sectionId: string | null;
+    entryId: string;
+    entryType: KbEntryType;
     tokens: Array<{ token: string; score: number }>;
   }
 ): Promise<void> {
-  await client.query("DELETE FROM kb_search_tokens WHERE doc_id = $1", [
-    params.docId,
+  await client.query("DELETE FROM kb_search_tokens WHERE entry_id = $1", [
+    params.entryId,
   ]);
   if (params.tokens.length === 0) {
     return;
@@ -352,21 +406,14 @@ async function replaceDocSearchTokens(
   let idx = 1;
   for (const item of params.tokens) {
     placeholders.push(
-      `($${idx}, $${idx + 1}, $${idx + 2}, $${idx + 3}, $${idx + 4}, $${idx + 5})`
+      `($${idx}, $${idx + 1}, $${idx + 2}, $${idx + 3})`
     );
-    values.push(
-      item.token,
-      params.docId,
-      params.docKind,
-      params.articleId,
-      params.sectionId,
-      item.score
-    );
-    idx += 6;
+    values.push(item.token, params.entryId, params.entryType, item.score);
+    idx += 4;
   }
 
   await client.query(
-    `INSERT INTO kb_search_tokens (token, doc_id, doc_kind, article_id, section_id, score)
+    `INSERT INTO kb_search_tokens (token, entry_id, entry_type, score)
      VALUES ${placeholders.join(", ")}`,
     values
   );
@@ -443,30 +490,37 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
     }
   }
 
-  async function deleteSearchTokensInChunks(
+  async function deleteTuplesInChunks(
+    tableName: string,
+    columns: string[],
     whereSql: string,
     params: unknown[]
   ): Promise<void> {
+    const colsSql = columns.join(", ");
     while (true) {
-      const res = await pool.query<{ token: string; doc_id: string }>(
-        `SELECT token, doc_id FROM kb_search_tokens WHERE ${whereSql} LIMIT ${DELETE_CHUNK_SIZE}`,
+      const res = await pool.query<Record<string, string>>(
+        `SELECT ${colsSql} FROM ${tableName} WHERE ${whereSql} LIMIT ${DELETE_CHUNK_SIZE}`,
         params
       );
       if (res.rows.length === 0) {
         break;
       }
-      const pairs = res.rows;
+      const rows = res.rows;
       await runTx(async (client) => {
         const values: unknown[] = [];
         const tuples: string[] = [];
         let idx = 1;
-        for (const pair of pairs) {
-          tuples.push(`($${idx}, $${idx + 1})`);
-          values.push(pair.token, pair.doc_id);
-          idx += 2;
+        for (const row of rows) {
+          const placeholders: string[] = [];
+          for (const col of columns) {
+            placeholders.push(`$${idx}`);
+            values.push(row[col]);
+            idx += 1;
+          }
+          tuples.push(`(${placeholders.join(", ")})`);
         }
         await client.query(
-          `DELETE FROM kb_search_tokens WHERE (token, doc_id) IN (${tuples.join(", ")})`,
+          `DELETE FROM ${tableName} WHERE (${colsSql}) IN (${tuples.join(", ")})`,
           values
         );
       });
@@ -474,6 +528,18 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
         break;
       }
     }
+  }
+
+  async function deleteSearchTokensInChunks(
+    whereSql: string,
+    params: unknown[]
+  ): Promise<void> {
+    await deleteTuplesInChunks(
+      "kb_search_tokens",
+      ["token", "entry_id"],
+      whereSql,
+      params
+    );
   }
 
   return {
@@ -535,7 +601,7 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
     async getWorkspaceOverviewCounts(
       nowIso: string
     ): Promise<WorkspaceOverviewCounts> {
-      const [topicRes, dueRes, cohortRes, kbRes] = await Promise.all([
+      const [topicRes, dueRes, cohortRes, kbRes, sugRes] = await Promise.all([
         pool.query<{ total: number; active: number; mastered: number }>(`
           SELECT
             COUNT(*)::int AS total,
@@ -555,7 +621,10 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
            WHERE kb_status IN ('ready_to_migrate', 'update_pending')`
         ),
         pool.query<{ count: number }>(
-          "SELECT COUNT(*)::int AS count FROM kb_articles"
+          "SELECT COUNT(*)::int AS count FROM kb_entries"
+        ),
+        pool.query<{ count: number }>(
+          "SELECT COUNT(*)::int AS count FROM kb_suggestions WHERE status = 'pending'"
         ),
       ]);
 
@@ -566,7 +635,8 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
         masteredTopicsCount: Number(topicCounts?.mastered ?? 0),
         dueCardsCount: Number(dueRes.rows[0]?.count ?? 0),
         readyCohortsCount: Number(cohortRes.rows[0]?.count ?? 0),
-        kbArticlesCount: Number(kbRes.rows[0]?.count ?? 0),
+        kbEntriesCount: Number(kbRes.rows[0]?.count ?? 0),
+        pendingKbSuggestionsCount: Number(sugRes.rows[0]?.count ?? 0),
       };
     },
 
@@ -745,38 +815,50 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
         return false;
       }
 
-      const articleRes = await pool.query<{ id: string }>(
-        "SELECT id FROM kb_articles WHERE topic_id = $1",
+      // Delete topic-owned KB entries (leaving shared references/glossary intact).
+      const topicEntryRes = await pool.query<{ id: string }>(
+        "SELECT id FROM kb_entries WHERE topic_id = $1",
         [topicId]
       );
-      const articleIds = articleRes.rows.map((r) => r.id);
-
-      if (articleIds.length > 0) {
-        await deleteSearchTokensInChunks("article_id = ANY($1)", [articleIds]);
-
-        const sectionRes = await pool.query<{ id: string }>(
-          "SELECT id FROM kb_sections WHERE article_id = ANY($1)",
-          [articleIds]
-        );
-        const sectionIds = sectionRes.rows.map((r) => r.id);
-        if (sectionIds.length > 0) {
-          await deleteIdsInChunks(
-            "kb_revisions",
-            "SELECT id FROM kb_revisions WHERE section_id = ANY($1)",
-            [sectionIds]
-          );
-          await deleteIdsInChunks(
-            "kb_sections",
-            "SELECT id FROM kb_sections WHERE article_id = ANY($1)",
-            [articleIds]
-          );
-        }
+      const topicEntryIds = topicEntryRes.rows.map((r) => r.id);
+      if (topicEntryIds.length > 0) {
+        await deleteSearchTokensInChunks("entry_id = ANY($1)", [topicEntryIds]);
         await deleteIdsInChunks(
-          "kb_articles",
-          "SELECT id FROM kb_articles WHERE topic_id = $1",
+          "kb_entry_revisions",
+          "SELECT id FROM kb_entry_revisions WHERE entry_id = ANY($1)",
+          [topicEntryIds]
+        );
+        await deleteTuplesInChunks(
+          "kb_entry_links",
+          ["from_entry_id", "to_entry_id", "relation"],
+          "from_entry_id = ANY($1) OR to_entry_id = ANY($1)",
+          [topicEntryIds]
+        );
+        await updateColumnNullInChunks(
+          "kb_suggestions",
+          "target_entry_id",
+          "target_entry_id = ANY($1)",
+          [topicEntryIds]
+        );
+        await deleteIdsInChunks(
+          "kb_entries",
+          "SELECT id FROM kb_entries WHERE topic_id = $1",
           [topicId]
         );
       }
+
+      // Detach all subskill links belonging to this topic (including shared entries).
+      await deleteTuplesInChunks(
+        "kb_entry_subskills",
+        ["entry_id", "subskill_id"],
+        "topic_id = $1",
+        [topicId]
+      );
+      await deleteIdsInChunks(
+        "kb_suggestions",
+        "SELECT id FROM kb_suggestions WHERE topic_id = $1",
+        [topicId]
+      );
 
       await deleteIdsInChunks(
         "card_reviews",
@@ -1003,8 +1085,14 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
         "subskill_id = $1",
         [subskillId]
       );
+      await deleteTuplesInChunks(
+        "kb_entry_subskills",
+        ["entry_id", "subskill_id"],
+        "subskill_id = $1",
+        [subskillId]
+      );
       await updateColumnNullInChunks(
-        "kb_sections",
+        "kb_suggestions",
         "subskill_id",
         "subskill_id = $1",
         [subskillId]
@@ -1811,7 +1899,7 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
       );
       if (subRes.rows.length === 0) return [];
 
-      const [cardsRes, turnsRes, secsRes] = await Promise.all([
+      const [cardsRes, turnsRes, entrySubRes, sugRes] = await Promise.all([
         pool.query<RawDsqlFlashcardRow>(
           topicId
             ? "SELECT * FROM flashcards WHERE topic_id = $1 AND status = 'active'"
@@ -1831,15 +1919,28 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
                GROUP BY m.subskill_id`,
           topicId ? [topicId] : []
         ),
-        pool.query<{
-          section_id: string;
-          subskill_id: string;
-          article_slug: string;
-        }>(
-          `SELECT ks.id AS section_id, ks.subskill_id, ka.slug AS article_slug
-           FROM kb_sections ks
-           JOIN kb_articles ka ON ka.id = ks.article_id
-           WHERE ks.subskill_id IS NOT NULL`
+        pool.query<{ subskill_id: string; cnt: number }>(
+          topicId
+            ? `SELECT subskill_id, COUNT(DISTINCT entry_id)::int AS cnt
+               FROM kb_entry_subskills
+               WHERE topic_id = $1
+               GROUP BY subskill_id`
+            : `SELECT subskill_id, COUNT(DISTINCT entry_id)::int AS cnt
+               FROM kb_entry_subskills
+               GROUP BY subskill_id`,
+          topicId ? [topicId] : []
+        ),
+        pool.query<{ subskill_id: string; cnt: number }>(
+          topicId
+            ? `SELECT subskill_id, COUNT(*)::int AS cnt
+               FROM kb_suggestions
+               WHERE topic_id = $1 AND status = 'pending' AND subskill_id IS NOT NULL
+               GROUP BY subskill_id`
+            : `SELECT subskill_id, COUNT(*)::int AS cnt
+               FROM kb_suggestions
+               WHERE status = 'pending' AND subskill_id IS NOT NULL
+               GROUP BY subskill_id`,
+          topicId ? [topicId] : []
         ),
       ]);
 
@@ -1852,16 +1953,15 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
       const turnsBySubskill = new Map(
         turnsRes.rows.map((r) => [r.subskill_id, Number(r.cnt ?? 0)])
       );
-      const secBySubskill = new Map(
-        secsRes.rows.map((r) => [
-          r.subskill_id,
-          { sectionId: r.section_id, articleSlug: r.article_slug },
-        ])
+      const entriesBySubskill = new Map(
+        entrySubRes.rows.map((r) => [r.subskill_id, Number(r.cnt ?? 0)])
+      );
+      const suggestionsBySubskill = new Map(
+        sugRes.rows.map((r) => [r.subskill_id, Number(r.cnt ?? 0)])
       );
 
       return subRes.rows.map((s) => {
         const mapped = mapSubskillRow(s);
-        const sec = secBySubskill.get(mapped.id);
         return {
           topicId: mapped.topicId,
           topicTitle: s.topic_title,
@@ -1873,576 +1973,572 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
           targetLevel: Number(s.target_level),
           kbStatus: mapped.kbStatus,
           turnCount: turnsBySubskill.get(mapped.id) ?? 0,
-          articleSlug: sec?.articleSlug ?? null,
-          sectionId: sec?.sectionId ?? null,
+          kbEntryCount: entriesBySubskill.get(mapped.id) ?? 0,
+          pendingSuggestionCount: suggestionsBySubskill.get(mapped.id) ?? 0,
           activeCards: cardsBySubskill.get(mapped.id) ?? [],
         };
       });
     },
 
-    async upsertKbArticle(
-      input: UpsertKbArticleInput
-    ): Promise<KbArticleRecord> {
+    async upsertKbEntry(input: UpsertKbEntryInput): Promise<KbEntryRecord> {
       const now = new Date().toISOString();
-      const txResult = await runTx(async (client) => {
-        const existingRes = await client.query<
-          Parameters<typeof mapKbArticleRow>[0]
-        >("SELECT * FROM kb_articles WHERE topic_id = $1", [input.topicId]);
-        const existing = existingRes.rows[0];
+      const baseSlug = slugifyTitle(input.slug ?? input.title);
 
-        if (existing) {
-          const nextOverview =
-            input.overviewMarkdown ?? existing.overview_markdown;
-          const slugOnlyChange =
-            existing.title === input.title &&
-            existing.overview_markdown === nextOverview;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const candidateSlug =
+          attempt === 0 ? baseSlug : `${baseSlug}-${randomUUID().slice(0, 6)}`;
+        try {
+          return await runTx(async (client) => {
+            const existing = input.id
+              ? (
+                  await client.query<RawDsqlKbEntryRow>(
+                    "SELECT * FROM kb_entries WHERE id = $1",
+                    [input.id]
+                  )
+                ).rows[0]
+              : undefined;
 
-          await client.query(
-            `UPDATE kb_articles
-             SET slug = $1, title = $2, overview_markdown = $3, updated_at = $4
-             WHERE id = $5`,
-            [input.slug, input.title, nextOverview, now, existing.id]
-          );
+            const entryId = existing?.id ?? input.id ?? randomUUID();
+            const slug =
+              existing && !input.slug && attempt === 0
+                ? existing.slug
+                : candidateSlug;
 
-          if (!slugOnlyChange) {
-            const overviewTokens = indexDocumentTokens({
-              articleTitle: input.title,
-              overview: nextOverview,
-            });
-            await replaceDocSearchTokens(client, {
-              docId: `overview:${existing.id}`,
-              docKind: "overview",
-              articleId: existing.id,
-              sectionId: null,
-              tokens: overviewTokens,
-            });
-          }
+            const topicId =
+              input.topicId !== undefined
+                ? input.topicId
+                : existing?.topic_id ?? null;
+            const subtype =
+              input.subtype !== undefined
+                ? input.subtype
+                : existing?.subtype ?? null;
+            const appliesToJson =
+              input.appliesToJson ?? existing?.applies_to_json ?? "[]";
+            const status = input.status ?? existing?.status ?? "published";
+            const confidence =
+              input.confidence ??
+              (existing ? Number(existing.confidence) : 0.85);
+            const sourceSessionIdsJson =
+              input.sourceSessionIdsJson ??
+              existing?.source_session_ids_json ??
+              "[]";
+            const sourceCardIdsJson =
+              input.sourceCardIdsJson ??
+              existing?.source_card_ids_json ??
+              "[]";
+            const userEdited =
+              input.userEdited !== undefined
+                ? input.userEdited
+                : existing
+                  ? Number(existing.user_edited) === 1
+                  : false;
+            const lastSynthesizedAt =
+              input.lastSynthesizedAt !== undefined
+                ? input.lastSynthesizedAt
+                : existing?.last_synthesized_at ?? now;
 
-          return {
-            article: {
-              id: existing.id,
-              topicId: existing.topic_id,
-              slug: input.slug,
+            if (existing) {
+              await client.query(
+                `INSERT INTO kb_entry_revisions (
+                   id, entry_id, trigger_type, change_summary, snapshot_title,
+                   snapshot_short_description, snapshot_body_json, created_at
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+                [
+                  randomUUID(),
+                  existing.id,
+                  input.revisionTrigger ??
+                    (userEdited ? "user_edit" : "ai_merge"),
+                  input.changeSummary ?? "KB entry regenerated",
+                  existing.title,
+                  existing.short_description,
+                  existing.body_json,
+                  now,
+                ]
+              );
+
+              await client.query(
+                `UPDATE kb_entries
+                 SET topic_id = $1, entry_type = $2, subtype = $3, slug = $4,
+                     title = $5, short_description = $6, applies_to_json = $7,
+                     body_json = $8, search_text = $9, status = $10,
+                     confidence = $11, source_session_ids_json = $12,
+                     source_card_ids_json = $13, user_edited = $14,
+                     last_synthesized_at = $15, updated_at = $16
+                 WHERE id = $17`,
+                [
+                  topicId,
+                  input.entryType,
+                  subtype,
+                  slug,
+                  input.title,
+                  input.shortDescription,
+                  appliesToJson,
+                  input.bodyJson,
+                  input.searchText,
+                  status,
+                  confidence,
+                  sourceSessionIdsJson,
+                  sourceCardIdsJson,
+                  userEdited ? 1 : 0,
+                  lastSynthesizedAt,
+                  now,
+                  existing.id,
+                ]
+              );
+            } else {
+              await client.query(
+                `INSERT INTO kb_entries (
+                   id, topic_id, entry_type, subtype, slug, title,
+                   short_description, applies_to_json, body_json, search_text,
+                   status, confidence, source_session_ids_json,
+                   source_card_ids_json, user_edited, last_synthesized_at,
+                   created_at, updated_at
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+                [
+                  entryId,
+                  topicId,
+                  input.entryType,
+                  subtype,
+                  slug,
+                  input.title,
+                  input.shortDescription,
+                  appliesToJson,
+                  input.bodyJson,
+                  input.searchText,
+                  status,
+                  confidence,
+                  sourceSessionIdsJson,
+                  sourceCardIdsJson,
+                  userEdited ? 1 : 0,
+                  lastSynthesizedAt,
+                  now,
+                  now,
+                ]
+              );
+            }
+
+            if (input.subskillLinks) {
+              if (!input.mergeSubskillLinks) {
+                await client.query(
+                  "DELETE FROM kb_entry_subskills WHERE entry_id = $1",
+                  [entryId]
+                );
+              }
+              for (const link of input.subskillLinks) {
+                await client.query(
+                  `INSERT INTO kb_entry_subskills (entry_id, subskill_id, topic_id, sort_order)
+                   VALUES ($1, $2, $3, $4)
+                   ON CONFLICT (entry_id, subskill_id) DO UPDATE SET
+                     topic_id = EXCLUDED.topic_id,
+                     sort_order = EXCLUDED.sort_order`,
+                  [entryId, link.subskillId, link.topicId, link.sortOrder ?? 0]
+                );
+              }
+            }
+
+            if (input.outgoingLinks) {
+              await client.query(
+                "DELETE FROM kb_entry_links WHERE from_entry_id = $1",
+                [entryId]
+              );
+              for (const link of input.outgoingLinks) {
+                if (link.toEntryId !== entryId) {
+                  await client.query(
+                    `INSERT INTO kb_entry_links (from_entry_id, to_entry_id, relation)
+                     VALUES ($1, $2, $3)
+                     ON CONFLICT (from_entry_id, to_entry_id, relation) DO NOTHING`,
+                    [entryId, link.toEntryId, link.relation]
+                  );
+                }
+              }
+            }
+
+            const saved: KbEntryRecord = {
+              id: entryId,
+              topicId,
+              entryType: input.entryType,
+              subtype,
+              slug,
               title: input.title,
-              overviewMarkdown: nextOverview,
+              shortDescription: input.shortDescription,
+              appliesToJson,
+              bodyJson: input.bodyJson,
+              searchText: input.searchText,
+              status,
+              confidence,
+              sourceSessionIdsJson,
+              sourceCardIdsJson,
+              userEdited,
+              lastSynthesizedAt,
+              createdAt: existing?.created_at ?? now,
               updatedAt: now,
-            },
-            reindexSections: existing.title !== input.title,
-          };
-        }
+            };
 
-        const id = input.id ?? randomUUID();
-        const overview = input.overviewMarkdown ?? "";
-        await client.query(
-          `INSERT INTO kb_articles (id, topic_id, slug, title, overview_markdown, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [id, input.topicId, input.slug, input.title, overview, now]
-        );
-
-        const overviewTokens = indexDocumentTokens({
-          articleTitle: input.title,
-          overview,
-        });
-        await replaceDocSearchTokens(client, {
-          docId: `overview:${id}`,
-          docKind: "overview",
-          articleId: id,
-          sectionId: null,
-          tokens: overviewTokens,
-        });
-
-        return {
-          article: {
-            id,
-            topicId: input.topicId,
-            slug: input.slug,
-            title: input.title,
-            overviewMarkdown: overview,
-            updatedAt: now,
-          },
-          reindexSections: false,
-        };
-      });
-
-      if (txResult.reindexSections) {
-        const secRes = await pool.query<{
-          id: string;
-          title: string;
-          body_markdown: string;
-          pitfalls_markdown: string;
-        }>(
-          "SELECT id, title, body_markdown, pitfalls_markdown FROM kb_sections WHERE article_id = $1",
-          [txResult.article.id]
-        );
-        for (const sec of secRes.rows) {
-          const secTokens = indexDocumentTokens({
-            articleTitle: txResult.article.title,
-            sectionTitle: sec.title,
-            body: sec.body_markdown,
-            pitfalls: sec.pitfalls_markdown,
-          });
-          await runTx(async (client) => {
-            await replaceDocSearchTokens(client, {
-              docId: `section:${sec.id}`,
-              docKind: "section",
-              articleId: txResult.article.id,
-              sectionId: sec.id,
-              tokens: secTokens,
+            await replaceEntrySearchTokens(client, {
+              entryId: saved.id,
+              entryType: saved.entryType,
+              tokens: computeKbEntryTokens(saved),
             });
+
+            return saved;
           });
+        } catch (err) {
+          if (isUniqueViolation(err) && attempt < 4) {
+            continue;
+          }
+          throw err;
         }
       }
-
-      return txResult.article;
+      throw new Error("Could not assign unique slug for KB entry.");
     },
 
-    async listKbArticleSummaries(): Promise<KbArticleSummaryRecord[]> {
-      const [artRes, secCountRes, subCountRes] = await Promise.all([
-        pool.query<Parameters<typeof mapKbArticleRow>[0]>(
-          "SELECT * FROM kb_articles ORDER BY updated_at DESC"
-        ),
-        pool.query<{ article_id: string; cnt: number }>(
-          "SELECT article_id, COUNT(*)::int AS cnt FROM kb_sections GROUP BY article_id"
-        ),
-        pool.query<{
-          topic_id: string;
-          total: number;
-          migrated: number;
-        }>(
-          `SELECT topic_id, COUNT(*)::int AS total,
-                  COALESCE(SUM(CASE WHEN kb_status = 'migrated' THEN 1 ELSE 0 END), 0)::int AS migrated
-           FROM subskills
-           GROUP BY topic_id`
-        ),
-      ]);
-
-      const secMap = new Map(
-        secCountRes.rows.map((r) => [r.article_id, Number(r.cnt ?? 0)])
+    async listKbEntries(
+      filter: ListKbEntriesFilter = {}
+    ): Promise<KbEntryRecord[]> {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+      if (filter.entryType) {
+        params.push(filter.entryType);
+        clauses.push(`e.entry_type = $${params.length}`);
+      }
+      if (filter.status) {
+        params.push(filter.status);
+        clauses.push(`e.status = $${params.length}`);
+      }
+      if (filter.topicId) {
+        params.push(filter.topicId);
+        const idx = params.length;
+        clauses.push(
+          `(e.topic_id = $${idx} OR EXISTS (SELECT 1 FROM kb_entry_subskills ks WHERE ks.entry_id = e.id AND ks.topic_id = $${idx}))`
+        );
+      }
+      if (filter.subskillId) {
+        params.push(filter.subskillId);
+        clauses.push(
+          `EXISTS (SELECT 1 FROM kb_entry_subskills ks2 WHERE ks2.entry_id = e.id AND ks2.subskill_id = $${params.length})`
+        );
+      }
+      const whereSql =
+        clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      params.push(filter.limit ?? 200);
+      const res = await pool.query<RawDsqlKbEntryRow>(
+        `SELECT e.* FROM kb_entries e ${whereSql} ORDER BY e.updated_at DESC LIMIT $${params.length}`,
+        params
       );
-      const subMap = new Map(
-        subCountRes.rows.map((r) => [
-          r.topic_id,
-          { total: Number(r.total ?? 0), migrated: Number(r.migrated ?? 0) },
-        ])
-      );
-
-      return artRes.rows.map((r) => {
-        const sub = subMap.get(r.topic_id);
-        return {
-          ...mapKbArticleRow(r),
-          sectionCount: secMap.get(r.id) ?? 0,
-          migratedSubskillCount: sub?.migrated ?? 0,
-          totalSubskillCount: sub?.total ?? 0,
-        };
-      });
+      return res.rows.map(mapDsqlKbEntryRow);
     },
 
-    async getKbArticleBySlug(
-      slug: string
-    ): Promise<{ article: KbArticleRecord; sections: KbSectionRecord[] } | null> {
-      const artRes = await pool.query<Parameters<typeof mapKbArticleRow>[0]>(
-        "SELECT * FROM kb_articles WHERE slug = $1",
+    async getKbEntryById(id: string): Promise<KbEntryRecord | null> {
+      const res = await pool.query<RawDsqlKbEntryRow>(
+        "SELECT * FROM kb_entries WHERE id = $1",
+        [id]
+      );
+      return res.rows[0] ? mapDsqlKbEntryRow(res.rows[0]) : null;
+    },
+
+    async getKbEntryBySlug(slug: string): Promise<KbEntryRecord | null> {
+      const res = await pool.query<RawDsqlKbEntryRow>(
+        "SELECT * FROM kb_entries WHERE slug = $1",
         [slug]
       );
-      const row = artRes.rows[0];
-      if (!row) return null;
-      const secRes = await pool.query<Parameters<typeof mapKbSectionRow>[0]>(
-        "SELECT * FROM kb_sections WHERE article_id = $1 ORDER BY sort_order ASC, updated_at ASC",
-        [row.id]
-      );
-      return {
-        article: mapKbArticleRow(row),
-        sections: secRes.rows.map(mapKbSectionRow),
-      };
+      return res.rows[0] ? mapDsqlKbEntryRow(res.rows[0]) : null;
     },
 
-    async getKbArticleByTopicId(
-      topicId: string
-    ): Promise<{ article: KbArticleRecord; sections: KbSectionRecord[] } | null> {
-      const artRes = await pool.query<Parameters<typeof mapKbArticleRow>[0]>(
-        "SELECT * FROM kb_articles WHERE topic_id = $1",
-        [topicId]
-      );
-      const row = artRes.rows[0];
-      if (!row) return null;
-      const secRes = await pool.query<Parameters<typeof mapKbSectionRow>[0]>(
-        "SELECT * FROM kb_sections WHERE article_id = $1 ORDER BY sort_order ASC, updated_at ASC",
-        [row.id]
-      );
-      return {
-        article: mapKbArticleRow(row),
-        sections: secRes.rows.map(mapKbSectionRow),
-      };
-    },
-
-    async getKbSectionById(sectionId: string): Promise<KbSectionRecord | null> {
-      const res = await pool.query<Parameters<typeof mapKbSectionRow>[0]>(
-        "SELECT * FROM kb_sections WHERE id = $1",
-        [sectionId]
-      );
-      return res.rows[0] ? mapKbSectionRow(res.rows[0]) : null;
-    },
-
-    async upsertKbSection(
-      input: UpsertKbSectionInput
-    ): Promise<KbSectionRecord> {
-      const now = new Date().toISOString();
-      return runTx(async (client) => {
-        const articleRes = await client.query<{ title: string }>(
-          "SELECT title FROM kb_articles WHERE id = $1",
-          [input.articleId]
-        );
-        const articleTitle = articleRes.rows[0]?.title ?? "";
-
-        const existing = input.id
-          ? (
-              await client.query<Parameters<typeof mapKbSectionRow>[0]>(
-                "SELECT * FROM kb_sections WHERE id = $1",
-                [input.id]
-              )
-            ).rows[0]
-          : undefined;
-
-        let saved: KbSectionRecord;
-        if (existing) {
-          await client.query(
-            `INSERT INTO kb_revisions (
-               id, section_id, trigger_type, change_summary, snapshot_title,
-               snapshot_body_markdown, snapshot_pitfalls_markdown, created_at
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-            [
-              randomUUID(),
-              existing.id,
-              input.revisionTrigger ??
-                (input.userEdited ? "user_edit" : "ai_merge"),
-              input.changeSummary ?? "Section updated",
-              existing.title,
-              existing.body_markdown,
-              existing.pitfalls_markdown,
-              now,
-            ]
-          );
-
-          const pitfalls = input.pitfallsMarkdown ?? existing.pitfalls_markdown;
-          const sortOrder = input.sortOrder ?? existing.sort_order;
-          const subskillId =
-            input.subskillId !== undefined
-              ? input.subskillId
-              : existing.subskill_id;
-          const sourceSessionIdsJson =
-            input.sourceSessionIdsJson ?? existing.source_session_ids_json;
-          const sourceCardIdsJson =
-            input.sourceCardIdsJson ?? existing.source_card_ids_json;
-          const userEdited =
-            input.userEdited !== undefined
-              ? input.userEdited
-              : Number(existing.user_edited) === 1;
-          const lastSynthesizedAt =
-            input.lastSynthesizedAt !== undefined
-              ? input.lastSynthesizedAt
-              : existing.last_synthesized_at;
-
-          await client.query(
-            `UPDATE kb_sections
-             SET subskill_id = $1, sort_order = $2, title = $3, body_markdown = $4,
-                 pitfalls_markdown = $5, source_session_ids_json = $6, source_card_ids_json = $7,
-                 user_edited = $8, last_synthesized_at = $9, updated_at = $10
-             WHERE id = $11`,
-            [
-              subskillId,
-              sortOrder,
-              input.title,
-              input.bodyMarkdown,
-              pitfalls,
-              sourceSessionIdsJson,
-              sourceCardIdsJson,
-              userEdited ? 1 : 0,
-              lastSynthesizedAt,
-              now,
-              existing.id,
-            ]
-          );
-
-          saved = {
-            id: existing.id,
-            articleId: existing.article_id,
-            subskillId,
-            sortOrder,
-            title: input.title,
-            bodyMarkdown: input.bodyMarkdown,
-            pitfallsMarkdown: pitfalls,
-            sourceSessionIdsJson,
-            sourceCardIdsJson,
-            userEdited,
-            lastSynthesizedAt,
-            updatedAt: now,
-          };
-        } else {
-          const id = input.id ?? randomUUID();
-          const pitfalls = input.pitfallsMarkdown ?? "";
-          const sortOrder = input.sortOrder ?? 0;
-          const subskillId = input.subskillId ?? null;
-          const sourceSessionIdsJson = input.sourceSessionIdsJson ?? "[]";
-          const sourceCardIdsJson = input.sourceCardIdsJson ?? "[]";
-          const userEdited = input.userEdited ?? false;
-          const lastSynthesizedAt = input.lastSynthesizedAt ?? null;
-
-          await client.query(
-            `INSERT INTO kb_sections (
-               id, article_id, subskill_id, sort_order, title, body_markdown,
-               pitfalls_markdown, source_session_ids_json, source_card_ids_json,
-               user_edited, last_synthesized_at, updated_at
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-            [
-              id,
-              input.articleId,
-              subskillId,
-              sortOrder,
-              input.title,
-              input.bodyMarkdown,
-              pitfalls,
-              sourceSessionIdsJson,
-              sourceCardIdsJson,
-              userEdited ? 1 : 0,
-              lastSynthesizedAt,
-              now,
-            ]
-          );
-
-          saved = {
-            id,
-            articleId: input.articleId,
-            subskillId,
-            sortOrder,
-            title: input.title,
-            bodyMarkdown: input.bodyMarkdown,
-            pitfallsMarkdown: pitfalls,
-            sourceSessionIdsJson,
-            sourceCardIdsJson,
-            userEdited,
-            lastSynthesizedAt,
-            updatedAt: now,
-          };
-        }
-
-        const tokens = indexDocumentTokens({
-          articleTitle,
-          sectionTitle: saved.title,
-          body: saved.bodyMarkdown,
-          pitfalls: saved.pitfallsMarkdown,
-        });
-        await replaceDocSearchTokens(client, {
-          docId: `section:${saved.id}`,
-          docKind: "section",
-          articleId: saved.articleId,
-          sectionId: saved.id,
-          tokens,
-        });
-
-        return saved;
-      });
-    },
-
-    async deleteKbSection(sectionId: string): Promise<boolean> {
+    async deleteKbEntry(entryId: string): Promise<boolean> {
       const existsRes = await pool.query<{ id: string }>(
-        "SELECT id FROM kb_sections WHERE id = $1",
-        [sectionId]
+        "SELECT id FROM kb_entries WHERE id = $1",
+        [entryId]
       );
       if (existsRes.rows.length === 0) {
         return false;
       }
 
-      await deleteSearchTokensInChunks("doc_id = $1", [
-        `section:${sectionId}`,
-      ]);
+      await deleteSearchTokensInChunks("entry_id = $1", [entryId]);
       await deleteIdsInChunks(
-        "kb_revisions",
-        "SELECT id FROM kb_revisions WHERE section_id = $1",
-        [sectionId]
+        "kb_entry_revisions",
+        "SELECT id FROM kb_entry_revisions WHERE entry_id = $1",
+        [entryId]
+      );
+      await deleteTuplesInChunks(
+        "kb_entry_links",
+        ["from_entry_id", "to_entry_id", "relation"],
+        "from_entry_id = $1 OR to_entry_id = $1",
+        [entryId]
+      );
+      await deleteTuplesInChunks(
+        "kb_entry_subskills",
+        ["entry_id", "subskill_id"],
+        "entry_id = $1",
+        [entryId]
+      );
+      await updateColumnNullInChunks(
+        "kb_suggestions",
+        "target_entry_id",
+        "target_entry_id = $1",
+        [entryId]
       );
 
       return runTx(async (client) => {
         const res = await client.query(
-          "DELETE FROM kb_sections WHERE id = $1",
-          [sectionId]
+          "DELETE FROM kb_entries WHERE id = $1",
+          [entryId]
         );
         return (res.rowCount ?? 0) > 0;
       });
     },
 
-    async listKbRevisionsByArticle(
-      articleId: string
-    ): Promise<KbRevisionWithSectionRecord[]> {
+    async listKbEntrySubskills(
+      filter: { entryId?: string; topicId?: string; subskillId?: string } = {}
+    ): Promise<KbEntrySubskillRecord[]> {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+      if (filter.entryId) {
+        params.push(filter.entryId);
+        clauses.push(`entry_id = $${params.length}`);
+      }
+      if (filter.topicId) {
+        params.push(filter.topicId);
+        clauses.push(`topic_id = $${params.length}`);
+      }
+      if (filter.subskillId) {
+        params.push(filter.subskillId);
+        clauses.push(`subskill_id = $${params.length}`);
+      }
+      const whereSql =
+        clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
       const res = await pool.query<{
-        id: string;
-        section_id: string;
-        section_title: string;
-        trigger_type: KbRevisionTrigger;
-        change_summary: string;
-        snapshot_title: string;
-        snapshot_body_markdown: string;
-        snapshot_pitfalls_markdown: string;
-        created_at: string;
+        entry_id: string;
+        subskill_id: string;
+        topic_id: string;
+        sort_order: number;
       }>(
-        `SELECT r.*, s.title AS section_title
-         FROM kb_revisions r
-         JOIN kb_sections s ON s.id = r.section_id
-         WHERE s.article_id = $1
-         ORDER BY r.created_at DESC
-         LIMIT 100`,
-        [articleId]
+        `SELECT * FROM kb_entry_subskills ${whereSql} ORDER BY sort_order ASC`,
+        params
       );
       return res.rows.map((r) => ({
-        id: r.id,
-        sectionId: r.section_id,
-        sectionTitle: r.section_title,
-        triggerType: r.trigger_type,
-        changeSummary: r.change_summary,
-        snapshotTitle: r.snapshot_title,
-        snapshotBodyMarkdown: r.snapshot_body_markdown,
-        snapshotPitfallsMarkdown: r.snapshot_pitfalls_markdown,
-        createdAt: r.created_at,
+        entryId: r.entry_id,
+        subskillId: r.subskill_id,
+        topicId: r.topic_id,
+        sortOrder: Number(r.sort_order),
       }));
     },
 
-    async restoreKbRevision(
-      sectionId: string,
-      revisionId: string
-    ): Promise<KbSectionRecord | null> {
+    async listKbEntryLinks(entryId: string): Promise<KbEntryLinkRecord[]> {
+      const res = await pool.query<{
+        from_entry_id: string;
+        to_entry_id: string;
+        relation: KbLinkRelation;
+      }>(
+        "SELECT * FROM kb_entry_links WHERE from_entry_id = $1 OR to_entry_id = $1",
+        [entryId]
+      );
+      return res.rows.map((r) => ({
+        fromEntryId: r.from_entry_id,
+        toEntryId: r.to_entry_id,
+        relation: r.relation,
+      }));
+    },
+
+    async upsertKbSuggestions(
+      inputs: UpsertKbSuggestionInput[]
+    ): Promise<KbSuggestionRecord[]> {
+      if (inputs.length === 0) return [];
       const now = new Date().toISOString();
       return runTx(async (client) => {
-        const revRes = await client.query<{
-          id: string;
-          snapshot_title: string;
-          snapshot_body_markdown: string;
-          snapshot_pitfalls_markdown: string;
-        }>(
-          "SELECT id, snapshot_title, snapshot_body_markdown, snapshot_pitfalls_markdown FROM kb_revisions WHERE id = $1 AND section_id = $2",
-          [revisionId, sectionId]
+        const existingRes = await client.query<
+          Parameters<typeof mapDsqlKbSuggestionRow>[0]
+        >(
+          "SELECT * FROM kb_suggestions WHERE topic_id = $1 AND status = 'pending'",
+          [inputs[0].topicId]
         );
-        const rev = revRes.rows[0];
-        if (!rev) return null;
+        const existingPending = [...existingRes.rows];
+        const created: KbSuggestionRecord[] = [];
 
-        const secRes = await client.query<Parameters<typeof mapKbSectionRow>[0]>(
-          "SELECT * FROM kb_sections WHERE id = $1",
-          [sectionId]
-        );
-        const sec = secRes.rows[0];
-        if (!sec) return null;
+        for (const item of inputs) {
+          const titleKey = item.proposedTitle.trim().toLowerCase();
+          const duplicate = existingPending.find(
+            (e) =>
+              e.topic_id === item.topicId &&
+              e.entry_type === item.entryType &&
+              e.proposed_title.trim().toLowerCase() === titleKey
+          );
+          if (duplicate) continue;
 
-        const articleRes = await client.query<{ title: string }>(
-          "SELECT title FROM kb_articles WHERE id = $1",
-          [sec.article_id]
-        );
-        const articleTitle = articleRes.rows[0]?.title ?? "";
-
-        await client.query(
-          `INSERT INTO kb_revisions (
-             id, section_id, trigger_type, change_summary, snapshot_title,
-             snapshot_body_markdown, snapshot_pitfalls_markdown, created_at
-           ) VALUES ($1, $2, 'restore', $3, $4, $5, $6, $7)`,
-          [
-            randomUUID(),
-            sectionId,
-            `Restored revision ${revisionId}`,
-            sec.title,
-            sec.body_markdown,
-            sec.pitfalls_markdown,
-            now,
-          ]
-        );
-
-        await client.query(
-          `UPDATE kb_sections
-           SET title = $1, body_markdown = $2, pitfalls_markdown = $3, updated_at = $4
-           WHERE id = $5`,
-          [
-            rev.snapshot_title,
-            rev.snapshot_body_markdown,
-            rev.snapshot_pitfalls_markdown,
-            now,
-            sectionId,
-          ]
-        );
-
-        const tokens = indexDocumentTokens({
-          articleTitle,
-          sectionTitle: rev.snapshot_title,
-          body: rev.snapshot_body_markdown,
-          pitfalls: rev.snapshot_pitfalls_markdown,
-        });
-        await replaceDocSearchTokens(client, {
-          docId: `section:${sectionId}`,
-          docKind: "section",
-          articleId: sec.article_id,
-          sectionId,
-          tokens,
-        });
-
-        return mapKbSectionRow({
-          ...sec,
-          title: rev.snapshot_title,
-          body_markdown: rev.snapshot_body_markdown,
-          pitfalls_markdown: rev.snapshot_pitfalls_markdown,
-          updated_at: now,
-        });
+          const id = randomUUID();
+          await client.query(
+            `INSERT INTO kb_suggestions (
+               id, topic_id, subskill_id, entry_type, subtype, target_entry_id,
+               proposed_title, rationale, status, created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10)`,
+            [
+              id,
+              item.topicId,
+              item.subskillId ?? null,
+              item.entryType,
+              item.subtype ?? null,
+              item.targetEntryId ?? null,
+              item.proposedTitle.trim(),
+              item.rationale.trim(),
+              now,
+              now,
+            ]
+          );
+          const rec: KbSuggestionRecord = {
+            id,
+            topicId: item.topicId,
+            subskillId: item.subskillId ?? null,
+            entryType: item.entryType,
+            subtype: item.subtype ?? null,
+            targetEntryId: item.targetEntryId ?? null,
+            proposedTitle: item.proposedTitle.trim(),
+            rationale: item.rationale.trim(),
+            status: "pending",
+            createdAt: now,
+            updatedAt: now,
+          };
+          existingPending.push({
+            id: rec.id,
+            topic_id: rec.topicId,
+            subskill_id: rec.subskillId,
+            entry_type: rec.entryType,
+            subtype: rec.subtype,
+            target_entry_id: rec.targetEntryId,
+            proposed_title: rec.proposedTitle,
+            rationale: rec.rationale,
+            status: rec.status,
+            created_at: rec.createdAt,
+            updated_at: rec.updatedAt,
+          });
+          created.push(rec);
+        }
+        return created;
       });
     },
 
-    async searchKb(query: string, limit = 20): Promise<KbSearchHit[]> {
+    async listKbSuggestions(
+      filter: {
+        topicId?: string;
+        subskillId?: string;
+        status?: KbSuggestionStatus;
+      } = {}
+    ): Promise<KbSuggestionRecord[]> {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+      if (filter.topicId) {
+        params.push(filter.topicId);
+        clauses.push(`topic_id = $${params.length}`);
+      }
+      if (filter.subskillId) {
+        params.push(filter.subskillId);
+        clauses.push(`subskill_id = $${params.length}`);
+      }
+      if (filter.status) {
+        params.push(filter.status);
+        clauses.push(`status = $${params.length}`);
+      }
+      const whereSql =
+        clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const res = await pool.query<Parameters<typeof mapDsqlKbSuggestionRow>[0]>(
+        `SELECT * FROM kb_suggestions ${whereSql} ORDER BY created_at DESC LIMIT 200`,
+        params
+      );
+      return res.rows.map(mapDsqlKbSuggestionRow);
+    },
+
+    async getKbSuggestionById(id: string): Promise<KbSuggestionRecord | null> {
+      const res = await pool.query<Parameters<typeof mapDsqlKbSuggestionRow>[0]>(
+        "SELECT * FROM kb_suggestions WHERE id = $1",
+        [id]
+      );
+      return res.rows[0] ? mapDsqlKbSuggestionRow(res.rows[0]) : null;
+    },
+
+    async updateKbSuggestionStatus(
+      id: string,
+      status: KbSuggestionStatus,
+      targetEntryId?: string | null
+    ): Promise<KbSuggestionRecord | null> {
+      const now = new Date().toISOString();
+      return runTx(async (client) => {
+        if (targetEntryId !== undefined) {
+          await client.query(
+            "UPDATE kb_suggestions SET status = $1, target_entry_id = $2, updated_at = $3 WHERE id = $4",
+            [status, targetEntryId, now, id]
+          );
+        } else {
+          await client.query(
+            "UPDATE kb_suggestions SET status = $1, updated_at = $2 WHERE id = $3",
+            [status, now, id]
+          );
+        }
+        const res = await client.query<
+          Parameters<typeof mapDsqlKbSuggestionRow>[0]
+        >("SELECT * FROM kb_suggestions WHERE id = $1", [id]);
+        return res.rows[0] ? mapDsqlKbSuggestionRow(res.rows[0]) : null;
+      });
+    },
+
+    async searchKbEntries(
+      query: string,
+      options: { entryType?: KbEntryType; topicId?: string; limit?: number } = {}
+    ): Promise<KbSearchHitRecord[]> {
+      const limit = options.limit ?? 20;
       const parsed = parseSearchQuery(query);
       if (!parsed.raw.trim()) {
         return [];
       }
 
-      if (parsed.isSymbolOnly) {
-        const res = await pool.query<{
-          doc_kind: "section" | "overview";
-          article_id: string;
-          article_slug: string;
-          article_title: string;
-          section_id: string | null;
-          section_title: string | null;
-          body_text: string;
-        }>(
-          `SELECT
-             'section' AS doc_kind,
-             a.id AS article_id,
-             a.slug AS article_slug,
-             a.title AS article_title,
-             s.id AS section_id,
-             s.title AS section_title,
-             s.body_markdown AS body_text
-           FROM kb_sections s
-           JOIN kb_articles a ON a.id = s.article_id
-           WHERE s.title ILIKE $1 ESCAPE '\\'
-              OR s.body_markdown ILIKE $1 ESCAPE '\\'
-              OR s.pitfalls_markdown ILIKE $1 ESCAPE '\\'
-              OR a.title ILIKE $1 ESCAPE '\\'
-           UNION ALL
-           SELECT
-             'overview' AS doc_kind,
-             a.id AS article_id,
-             a.slug AS article_slug,
-             a.title AS article_title,
-             NULL AS section_id,
-             NULL AS section_title,
-             a.overview_markdown AS body_text
-           FROM kb_articles a
-           WHERE a.title ILIKE $1 ESCAPE '\\'
-              OR a.overview_markdown ILIKE $1 ESCAPE '\\'
-           LIMIT $2`,
-          [parsed.escapedLikePattern, limit]
-        );
+      const buildScope = (params: unknown[]): string => {
+        const clauses: string[] = [];
+        if (options.entryType) {
+          params.push(options.entryType);
+          clauses.push(`e.entry_type = $${params.length}`);
+        }
+        if (options.topicId) {
+          params.push(options.topicId);
+          const idx = params.length;
+          clauses.push(
+            `(e.topic_id = $${idx} OR EXISTS (SELECT 1 FROM kb_entry_subskills ks WHERE ks.entry_id = e.id AND ks.topic_id = $${idx}))`
+          );
+        }
+        return clauses.length > 0 ? `AND ${clauses.join(" AND ")}` : "";
+      };
 
+      if (parsed.isSymbolOnly) {
+        const params: unknown[] = [parsed.escapedLikePattern];
+        const scopeSql = buildScope(params);
+        params.push(limit);
+        const res = await pool.query<{
+          entry_id: string;
+          entry_type: KbEntryType;
+          subtype: KbEntrySubtype | null;
+          slug: string;
+          title: string;
+          short_description: string;
+          topic_id: string | null;
+          search_text: string;
+        }>(
+          `SELECT e.id AS entry_id, e.entry_type, e.subtype, e.slug, e.title,
+                  e.short_description, e.topic_id, e.search_text
+           FROM kb_entries e
+           WHERE (e.title ILIKE $1 ESCAPE '\\'
+              OR e.short_description ILIKE $1 ESCAPE '\\'
+              OR e.applies_to_json ILIKE $1 ESCAPE '\\'
+              OR e.search_text ILIKE $1 ESCAPE '\\')
+             ${scopeSql}
+           ORDER BY e.updated_at DESC
+           LIMIT $${params.length}`,
+          params
+        );
         return res.rows.map((row) => ({
-          docKind: row.doc_kind,
-          articleId: row.article_id,
-          articleSlug: row.article_slug,
-          articleTitle: row.article_title,
-          sectionId: row.section_id,
-          sectionTitle: row.section_title,
-          snippet: buildSnippet(row.body_text),
+          entryId: row.entry_id,
+          entryType: row.entry_type,
+          subtype: row.subtype,
+          slug: row.slug,
+          title: row.title,
+          shortDescription: row.short_description,
+          topicId: row.topic_id,
+          snippet: buildSnippet(row.short_description || row.search_text),
           score: 1,
         }));
       }
@@ -2459,54 +2555,60 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
         const lowerIdx = params.length + 1;
         const upperIdx = params.length + 2;
         params.push(parsed.trailingPrefix.lower, parsed.trailingPrefix.upper);
-        conditions.push(`(st.token >= $${lowerIdx} AND st.token < $${upperIdx})`);
+        conditions.push(
+          `(st.token >= $${lowerIdx} AND st.token < $${upperIdx})`
+        );
       }
 
       if (conditions.length === 0) {
         return [];
       }
 
+      const scopeSql = buildScope(params);
       params.push(limit);
       const limitIdx = params.length;
 
       const res = await pool.query<{
-        doc_kind: "section" | "overview";
-        article_id: string;
-        article_slug: string;
-        article_title: string;
-        section_id: string | null;
-        section_title: string | null;
-        body_text: string;
+        entry_id: string;
+        entry_type: KbEntryType;
+        subtype: KbEntrySubtype | null;
+        slug: string;
+        title: string;
+        short_description: string;
+        topic_id: string | null;
+        search_text: string;
         rank_score: number;
       }>(
         `SELECT
-           st.doc_kind,
-           st.article_id,
-           a.slug AS article_slug,
-           a.title AS article_title,
-           st.section_id,
-           s.title AS section_title,
-           COALESCE(s.body_markdown, a.overview_markdown) AS body_text,
+           e.id AS entry_id,
+           e.entry_type,
+           e.subtype,
+           e.slug,
+           e.title,
+           e.short_description,
+           e.topic_id,
+           e.search_text,
            (SUM(st.score) * (1.0 + 0.25 * COUNT(DISTINCT st.token)::int)) AS rank_score
          FROM kb_search_tokens st
-         JOIN kb_articles a ON a.id = st.article_id
-         LEFT JOIN kb_sections s ON s.id = st.section_id
-         WHERE ${conditions.join(" OR ")}
-         GROUP BY st.doc_id, st.doc_kind, st.article_id, a.slug, a.title,
-                  st.section_id, s.title, s.body_markdown, a.overview_markdown
+         JOIN kb_entries e ON e.id = st.entry_id
+         WHERE (${conditions.join(" OR ")})
+           ${scopeSql}
+         GROUP BY e.id, e.entry_type, e.subtype, e.slug, e.title,
+                  e.short_description, e.topic_id, e.search_text
          ORDER BY rank_score DESC
          LIMIT $${limitIdx}`,
         params
       );
 
       return res.rows.map((row) => ({
-        docKind: row.doc_kind,
-        articleId: row.article_id,
-        articleSlug: row.article_slug,
-        articleTitle: row.article_title,
-        sectionId: row.section_id,
-        sectionTitle: row.section_title,
-        snippet: buildSnippet(row.body_text),
+        entryId: row.entry_id,
+        entryType: row.entry_type,
+        subtype: row.subtype,
+        slug: row.slug,
+        title: row.title,
+        shortDescription: row.short_description,
+        topicId: row.topic_id,
+        snippet: buildSnippet(row.short_description || row.search_text),
         score: Number(row.rank_score ?? 0),
       }));
     },
@@ -2520,9 +2622,11 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
         misconceptionsRes,
         flashcardsRes,
         cardReviewsRes,
-        articlesRes,
-        sectionsRes,
-        revisionsRes,
+        kbEntriesRes,
+        kbEntrySubskillsRes,
+        kbEntryLinksRes,
+        kbEntryRevisionsRes,
+        kbSuggestionsRes,
         settingsRes,
       ] = await Promise.all([
         pool.query<{
@@ -2604,22 +2708,33 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
           difficulty_after: number;
           reviewed_at: string;
         }>("SELECT * FROM card_reviews ORDER BY reviewed_at ASC"),
-        pool.query<Parameters<typeof mapKbArticleRow>[0]>(
-          "SELECT * FROM kb_articles ORDER BY updated_at ASC"
-        ),
-        pool.query<Parameters<typeof mapKbSectionRow>[0]>(
-          "SELECT * FROM kb_sections ORDER BY article_id ASC, sort_order ASC"
+        pool.query<RawDsqlKbEntryRow>(
+          "SELECT * FROM kb_entries ORDER BY created_at ASC"
         ),
         pool.query<{
+          entry_id: string;
+          subskill_id: string;
+          topic_id: string;
+          sort_order: number;
+        }>("SELECT * FROM kb_entry_subskills ORDER BY entry_id ASC, sort_order ASC"),
+        pool.query<{
+          from_entry_id: string;
+          to_entry_id: string;
+          relation: KbLinkRelation;
+        }>("SELECT * FROM kb_entry_links ORDER BY from_entry_id ASC, to_entry_id ASC"),
+        pool.query<{
           id: string;
-          section_id: string;
+          entry_id: string;
           trigger_type: KbRevisionTrigger;
           change_summary: string;
           snapshot_title: string;
-          snapshot_body_markdown: string;
-          snapshot_pitfalls_markdown: string;
+          snapshot_short_description: string;
+          snapshot_body_json: string;
           created_at: string;
-        }>("SELECT * FROM kb_revisions ORDER BY created_at ASC"),
+        }>("SELECT * FROM kb_entry_revisions ORDER BY created_at ASC"),
+        pool.query<Parameters<typeof mapDsqlKbSuggestionRow>[0]>(
+          "SELECT * FROM kb_suggestions ORDER BY created_at ASC"
+        ),
         pool.query<{
           key: string;
           value_json: string;
@@ -2630,7 +2745,7 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
       ]);
 
       return {
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         topics: topicsRes.rows.map((r) => ({
           id: r.id,
@@ -2709,18 +2824,29 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
           difficultyAfter: Number(r.difficulty_after),
           reviewedAt: r.reviewed_at,
         })),
-        kbArticles: articlesRes.rows.map(mapKbArticleRow),
-        kbSections: sectionsRes.rows.map(mapKbSectionRow),
-        kbRevisions: revisionsRes.rows.map((r) => ({
+        kbEntries: kbEntriesRes.rows.map(mapDsqlKbEntryRow),
+        kbEntrySubskills: kbEntrySubskillsRes.rows.map((r) => ({
+          entryId: r.entry_id,
+          subskillId: r.subskill_id,
+          topicId: r.topic_id,
+          sortOrder: Number(r.sort_order),
+        })),
+        kbEntryLinks: kbEntryLinksRes.rows.map((r) => ({
+          fromEntryId: r.from_entry_id,
+          toEntryId: r.to_entry_id,
+          relation: r.relation,
+        })),
+        kbEntryRevisions: kbEntryRevisionsRes.rows.map((r) => ({
           id: r.id,
-          sectionId: r.section_id,
+          entryId: r.entry_id,
           triggerType: r.trigger_type,
           changeSummary: r.change_summary,
           snapshotTitle: r.snapshot_title,
-          snapshotBodyMarkdown: r.snapshot_body_markdown,
-          snapshotPitfallsMarkdown: r.snapshot_pitfalls_markdown,
+          snapshotShortDescription: r.snapshot_short_description,
+          snapshotBodyJson: r.snapshot_body_json,
           createdAt: r.created_at,
         })),
+        kbSuggestions: kbSuggestionsRes.rows.map(mapDsqlKbSuggestionRow),
         appSettings: stripSecretSettings(
           settingsRes.rows.map((r) => ({
             key: r.key,
@@ -2735,9 +2861,29 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
       const safeSettings = stripSecretSettings(snapshot.appSettings);
 
       await deleteSearchTokensInChunks("TRUE", []);
-      await deleteIdsInChunks("kb_revisions", "SELECT id FROM kb_revisions", []);
-      await deleteIdsInChunks("kb_sections", "SELECT id FROM kb_sections", []);
-      await deleteIdsInChunks("kb_articles", "SELECT id FROM kb_articles", []);
+      await deleteIdsInChunks(
+        "kb_suggestions",
+        "SELECT id FROM kb_suggestions",
+        []
+      );
+      await deleteIdsInChunks(
+        "kb_entry_revisions",
+        "SELECT id FROM kb_entry_revisions",
+        []
+      );
+      await deleteTuplesInChunks(
+        "kb_entry_links",
+        ["from_entry_id", "to_entry_id", "relation"],
+        "TRUE",
+        []
+      );
+      await deleteTuplesInChunks(
+        "kb_entry_subskills",
+        ["entry_id", "subskill_id"],
+        "TRUE",
+        []
+      );
+      await deleteIdsInChunks("kb_entries", "SELECT id FROM kb_entries", []);
       await deleteIdsInChunks("card_reviews", "SELECT id FROM card_reviews", []);
       await deleteIdsInChunks("flashcards", "SELECT id FROM flashcards", []);
       await deleteIdsInChunks(
@@ -2928,94 +3074,109 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
         }
       });
 
-      const articleTitlesById = new Map<string, string>();
-      await insertChunked(snapshot.kbArticles, async (client, chunk) => {
-        for (const a of chunk) {
-          articleTitlesById.set(a.id, a.title);
+      await insertChunked(snapshot.kbEntries, async (client, chunk) => {
+        for (const e of chunk) {
           await client.query(
-            `INSERT INTO kb_articles (id, topic_id, slug, title, overview_markdown, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6)`,
-            [a.id, a.topicId, a.slug, a.title, a.overviewMarkdown, a.updatedAt]
-          );
-        }
-      });
-
-      for (const a of snapshot.kbArticles) {
-        const overviewTokens = indexDocumentTokens({
-          articleTitle: a.title,
-          overview: a.overviewMarkdown,
-        });
-        await runTx(async (client) => {
-          await replaceDocSearchTokens(client, {
-            docId: `overview:${a.id}`,
-            docKind: "overview",
-            articleId: a.id,
-            sectionId: null,
-            tokens: overviewTokens,
-          });
-        });
-      }
-
-      await insertChunked(snapshot.kbSections, async (client, chunk) => {
-        for (const s of chunk) {
-          await client.query(
-            `INSERT INTO kb_sections (
-               id, article_id, subskill_id, sort_order, title, body_markdown,
-               pitfalls_markdown, source_session_ids_json, source_card_ids_json,
-               user_edited, last_synthesized_at, updated_at
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+            `INSERT INTO kb_entries (
+               id, topic_id, entry_type, subtype, slug, title, short_description,
+               applies_to_json, body_json, search_text, status, confidence,
+               source_session_ids_json, source_card_ids_json, user_edited,
+               last_synthesized_at, created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
             [
-              s.id,
-              s.articleId,
-              s.subskillId,
-              s.sortOrder,
-              s.title,
-              s.bodyMarkdown,
-              s.pitfallsMarkdown,
-              s.sourceSessionIdsJson,
-              s.sourceCardIdsJson,
-              s.userEdited ? 1 : 0,
-              s.lastSynthesizedAt,
-              s.updatedAt,
+              e.id,
+              e.topicId,
+              e.entryType,
+              e.subtype,
+              e.slug,
+              e.title,
+              e.shortDescription,
+              e.appliesToJson,
+              e.bodyJson,
+              e.searchText,
+              e.status,
+              e.confidence,
+              e.sourceSessionIdsJson,
+              e.sourceCardIdsJson,
+              e.userEdited ? 1 : 0,
+              e.lastSynthesizedAt,
+              e.createdAt,
+              e.updatedAt,
             ]
           );
         }
       });
 
-      for (const s of snapshot.kbSections) {
-        const tokens = indexDocumentTokens({
-          articleTitle: articleTitlesById.get(s.articleId) ?? "",
-          sectionTitle: s.title,
-          body: s.bodyMarkdown,
-          pitfalls: s.pitfallsMarkdown,
-        });
+      for (const e of snapshot.kbEntries) {
         await runTx(async (client) => {
-          await replaceDocSearchTokens(client, {
-            docId: `section:${s.id}`,
-            docKind: "section",
-            articleId: s.articleId,
-            sectionId: s.id,
-            tokens,
+          await replaceEntrySearchTokens(client, {
+            entryId: e.id,
+            entryType: e.entryType,
+            tokens: computeKbEntryTokens(e),
           });
         });
       }
 
-      await insertChunked(snapshot.kbRevisions, async (client, chunk) => {
+      await insertChunked(snapshot.kbEntrySubskills, async (client, chunk) => {
+        for (const s of chunk) {
+          await client.query(
+            `INSERT INTO kb_entry_subskills (entry_id, subskill_id, topic_id, sort_order)
+             VALUES ($1, $2, $3, $4)`,
+            [s.entryId, s.subskillId, s.topicId, s.sortOrder]
+          );
+        }
+      });
+
+      await insertChunked(snapshot.kbEntryLinks, async (client, chunk) => {
+        for (const l of chunk) {
+          await client.query(
+            `INSERT INTO kb_entry_links (from_entry_id, to_entry_id, relation)
+             VALUES ($1, $2, $3)`,
+            [l.fromEntryId, l.toEntryId, l.relation]
+          );
+        }
+      });
+
+      await insertChunked(snapshot.kbEntryRevisions, async (client, chunk) => {
         for (const r of chunk) {
           await client.query(
-            `INSERT INTO kb_revisions (
-               id, section_id, trigger_type, change_summary, snapshot_title,
-               snapshot_body_markdown, snapshot_pitfalls_markdown, created_at
+            `INSERT INTO kb_entry_revisions (
+               id, entry_id, trigger_type, change_summary, snapshot_title,
+               snapshot_short_description, snapshot_body_json, created_at
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
             [
               r.id,
-              r.sectionId,
+              r.entryId,
               r.triggerType,
               r.changeSummary,
               r.snapshotTitle,
-              r.snapshotBodyMarkdown,
-              r.snapshotPitfallsMarkdown,
+              r.snapshotShortDescription,
+              r.snapshotBodyJson,
               r.createdAt,
+            ]
+          );
+        }
+      });
+
+      await insertChunked(snapshot.kbSuggestions, async (client, chunk) => {
+        for (const sg of chunk) {
+          await client.query(
+            `INSERT INTO kb_suggestions (
+               id, topic_id, subskill_id, entry_type, subtype, target_entry_id,
+               proposed_title, rationale, status, created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+            [
+              sg.id,
+              sg.topicId,
+              sg.subskillId,
+              sg.entryType,
+              sg.subtype,
+              sg.targetEntryId,
+              sg.proposedTitle,
+              sg.rationale,
+              sg.status,
+              sg.createdAt,
+              sg.updatedAt,
             ]
           );
         }

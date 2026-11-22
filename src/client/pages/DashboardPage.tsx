@@ -203,18 +203,21 @@ export function DashboardPage() {
                     <Heading level={2}>3. Knowledgebase</Heading>
                   </HStack>
                   <Text type="supporting" color="secondary">
-                    Living topic articles synthesized automatically when 100% of
-                    a subskill cohort meets retention thresholds.
+                    Structured Tasks, Concepts, References, and Glossary pages
+                    synthesized from your mastery cohorts and session gaps.
                   </Text>
                   <ProgressBar
-                    label="Knowledgebase articles"
-                    value={overview?.kbArticlesCount ?? 0}
+                    label="Knowledgebase pages"
+                    value={overview?.kbEntriesCount ?? 0}
                     max={Math.max(1, overview?.topicsCount ?? 1)}
                     variant="success"
                   />
                   <HStack gap={2} hAlign="between" vAlign="center">
                     <Text type="supporting" color="secondary">
-                      {overview?.kbArticlesCount ?? 0} topic articles
+                      {overview?.kbEntriesCount ?? 0} KB pages
+                      {overview && overview.pendingKbSuggestionsCount > 0
+                        ? ` · ${overview.pendingKbSuggestionsCount} suggested`
+                        : ""}
                     </Text>
                     <Button label="Browse KB" variant="secondary" size="sm" href="/kb" />
                   </HStack>

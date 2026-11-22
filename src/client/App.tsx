@@ -13,6 +13,7 @@ import {
   Route,
   Routes,
   useLocation,
+  useParams,
 } from "react-router-dom";
 import { LinkProvider } from "@astryxdesign/core/Link";
 import { Theme } from "@astryxdesign/core/theme";
@@ -30,6 +31,8 @@ import {
   CognitoAuthGateView,
 } from "./pages/AuthCallbackPage.js";
 import { DashboardPage } from "./pages/DashboardPage.js";
+import { KbEntryPage } from "./pages/KbEntryPage.js";
+import { KbTopicHubPage } from "./pages/KbTopicHubPage.js";
 import { KnowledgebasePage } from "./pages/KnowledgebasePage.js";
 import { LearnLandingPage } from "./pages/LearnLandingPage.js";
 import { ReviewDeckPage } from "./pages/ReviewDeckPage.js";
@@ -71,7 +74,9 @@ function ThemedRoutes() {
             <Route path="/review" element={<ReviewDeckPage />} />
             <Route path="/review/study" element={<ReviewStudyPage />} />
             <Route path="/kb" element={<KnowledgebasePage />} />
-            <Route path="/kb/:slug" element={<KnowledgebasePage />} />
+            <Route path="/kb/topics/:topicSlug" element={<KbTopicHubPage />} />
+            <Route path="/kb/entry/:slug" element={<KbEntryPage />} />
+            <Route path="/kb/:slug" element={<LegacyKbTopicRedirect />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/auth/callback" element={<Navigate to="/" replace />} />
             <Route path="*" element={<DashboardPage />} />
@@ -237,6 +242,14 @@ function AuthBoundary() {
       <ThemedRoutes />
     </WorkspaceProvider>
   );
+}
+
+function LegacyKbTopicRedirect() {
+  const { slug } = useParams<{ slug: string }>();
+  if (!slug) {
+    return <Navigate to="/kb" replace />;
+  }
+  return <Navigate to={`/kb/topics/${encodeURIComponent(slug)}`} replace />;
 }
 
 export function App() {

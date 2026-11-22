@@ -18,12 +18,14 @@ export async function buildTopicDetail(
   const topic = await store.getTopicRecordById(topicId);
   if (!topic) return null;
 
-  const [subskills, misconceptions, sessions, kb] = await Promise.all([
-    store.listSubskillsByTopic(topicId),
-    store.listMisconceptionsByTopic(topicId),
-    store.listSessionsByTopic(topicId),
-    store.getKbArticleByTopicId(topicId),
-  ]);
+  const [subskills, misconceptions, sessions, kbEntries, kbSuggestions] =
+    await Promise.all([
+      store.listSubskillsByTopic(topicId),
+      store.listMisconceptionsByTopic(topicId),
+      store.listSessionsByTopic(topicId),
+      store.listKbEntries({ topicId, limit: 200 }),
+      store.listKbSuggestions({ topicId, status: "pending" }),
+    ]);
 
   const activeSession =
     sessions.find((s) => s.status === "active") ??
@@ -40,7 +42,8 @@ export async function buildTopicDetail(
     sessions,
     activeSession,
     messages,
-    kbArticleSlug: kb?.article.slug ?? null,
+    kbEntryCount: kbEntries.length,
+    pendingKbSuggestionCount: kbSuggestions.length,
   };
 }
 

@@ -3,7 +3,12 @@ import type {
   CardType,
   CreateTopicInput,
   FsrsState,
+  KbEntryStatus,
+  KbEntrySubtype,
+  KbEntryType,
+  KbLinkRelation,
   KbRevisionTrigger,
+  KbSuggestionStatus,
   SessionStatus,
   SubskillKbStatus,
   TopicSummary,
@@ -234,89 +239,129 @@ export interface CohortMetricRecord {
   targetLevel: number;
   kbStatus: SubskillKbStatus;
   turnCount: number;
-  articleSlug: string | null;
-  sectionId: string | null;
+  kbEntryCount: number;
+  pendingSuggestionCount: number;
   activeCards: FlashcardRecord[];
 }
 
-export interface KbArticleRecord {
+export interface KbEntryRecord {
   id: string;
-  topicId: string;
+  topicId: string | null;
+  entryType: KbEntryType;
+  subtype: KbEntrySubtype | null;
   slug: string;
   title: string;
-  overviewMarkdown: string;
-  updatedAt: string;
-}
-
-export interface KbArticleSummaryRecord extends KbArticleRecord {
-  sectionCount: number;
-  migratedSubskillCount: number;
-  totalSubskillCount: number;
-}
-
-export interface UpsertKbArticleInput {
-  id?: string;
-  topicId: string;
-  slug: string;
-  title: string;
-  overviewMarkdown?: string;
-}
-
-export interface KbSectionRecord {
-  id: string;
-  articleId: string;
-  subskillId: string | null;
-  sortOrder: number;
-  title: string;
-  bodyMarkdown: string;
-  pitfallsMarkdown: string;
+  shortDescription: string;
+  appliesToJson: string;
+  bodyJson: string;
+  searchText: string;
+  status: KbEntryStatus;
+  confidence: number;
   sourceSessionIdsJson: string;
   sourceCardIdsJson: string;
   userEdited: boolean;
   lastSynthesizedAt: string | null;
+  createdAt: string;
   updatedAt: string;
 }
 
-export interface UpsertKbSectionInput {
-  id?: string;
-  articleId: string;
-  subskillId?: string | null;
-  sortOrder?: number;
+export interface KbEntrySubskillRecord {
+  entryId: string;
+  subskillId: string;
+  topicId: string;
+  sortOrder: number;
+}
+
+export interface KbEntryLinkRecord {
+  fromEntryId: string;
+  toEntryId: string;
+  relation: KbLinkRelation;
+}
+
+export interface KbEntryRevisionRecord {
+  id: string;
+  entryId: string;
+  triggerType: KbRevisionTrigger;
+  changeSummary: string;
+  snapshotTitle: string;
+  snapshotShortDescription: string;
+  snapshotBodyJson: string;
+  createdAt: string;
+}
+
+export interface KbSuggestionRecord {
+  id: string;
+  topicId: string;
+  subskillId: string | null;
+  entryType: KbEntryType;
+  subtype: KbEntrySubtype | null;
+  targetEntryId: string | null;
+  proposedTitle: string;
+  rationale: string;
+  status: KbSuggestionStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KbSearchHitRecord {
+  entryId: string;
+  entryType: KbEntryType;
+  subtype: KbEntrySubtype | null;
+  slug: string;
   title: string;
-  bodyMarkdown: string;
-  pitfallsMarkdown?: string;
+  shortDescription: string;
+  topicId: string | null;
+  snippet: string;
+  score: number;
+}
+
+export interface UpsertKbEntryInput {
+  id?: string;
+  topicId?: string | null;
+  entryType: KbEntryType;
+  subtype?: KbEntrySubtype | null;
+  slug?: string;
+  title: string;
+  shortDescription: string;
+  appliesToJson?: string;
+  bodyJson: string;
+  searchText: string;
+  status?: KbEntryStatus;
+  confidence?: number;
   sourceSessionIdsJson?: string;
   sourceCardIdsJson?: string;
   userEdited?: boolean;
   lastSynthesizedAt?: string | null;
+  subskillLinks?: Array<{
+    subskillId: string;
+    topicId: string;
+    sortOrder?: number;
+  }>;
+  mergeSubskillLinks?: boolean;
+  outgoingLinks?: Array<{
+    toEntryId: string;
+    relation: KbLinkRelation;
+  }>;
   revisionTrigger?: KbRevisionTrigger;
   changeSummary?: string;
 }
 
-export interface KbRevisionRecord {
-  id: string;
-  sectionId: string;
-  triggerType: KbRevisionTrigger;
-  changeSummary: string;
-  snapshotTitle: string;
-  snapshotBodyMarkdown: string;
-  snapshotPitfallsMarkdown: string;
-  createdAt: string;
+export interface ListKbEntriesFilter {
+  entryType?: KbEntryType;
+  topicId?: string;
+  subskillId?: string;
+  status?: KbEntryStatus;
+  limit?: number;
 }
 
-export interface KbRevisionWithSectionRecord extends KbRevisionRecord {
-  sectionTitle: string;
-}
-
-export interface KbSearchHit {
-  docKind: "section" | "overview";
-  articleId: string;
-  articleSlug: string;
-  articleTitle: string;
-  sectionId: string | null;
-  sectionTitle: string | null;
-  snippet: string;
-  score: number;
+export interface UpsertKbSuggestionInput {
+  topicId: string;
+  subskillId?: string | null;
+  entryType: KbEntryType;
+  subtype?: KbEntrySubtype | null;
+  targetEntryId?: string | null;
+  proposedTitle: string;
+  rationale: string;
 }
 
 export interface WorkspaceOverviewCounts {
@@ -325,7 +370,8 @@ export interface WorkspaceOverviewCounts {
   masteredTopicsCount: number;
   dueCardsCount: number;
   readyCohortsCount: number;
-  kbArticlesCount: number;
+  kbEntriesCount: number;
+  pendingKbSuggestionsCount: number;
 }
 
 export interface AppSettingRecord {
@@ -335,7 +381,7 @@ export interface AppSettingRecord {
 }
 
 export interface SkillingSnapshot {
-  version: 1;
+  version: 2;
   exportedAt: string;
   topics: TopicRecord[];
   subskills: SubskillRecord[];
@@ -344,9 +390,11 @@ export interface SkillingSnapshot {
   misconceptions: MisconceptionRecord[];
   flashcards: FlashcardRecord[];
   cardReviews: CardReviewRecord[];
-  kbArticles: KbArticleRecord[];
-  kbSections: KbSectionRecord[];
-  kbRevisions: KbRevisionRecord[];
+  kbEntries: KbEntryRecord[];
+  kbEntrySubskills: KbEntrySubskillRecord[];
+  kbEntryLinks: KbEntryLinkRecord[];
+  kbEntryRevisions: KbEntryRevisionRecord[];
+  kbSuggestions: KbSuggestionRecord[];
   appSettings: AppSettingRecord[];
 }
 
@@ -432,25 +480,39 @@ export interface DataStore {
   deleteFlashcard(cardId: string): Promise<boolean>;
   listCohortMetrics(topicId?: string): Promise<CohortMetricRecord[]>;
 
-  upsertKbArticle(input: UpsertKbArticleInput): Promise<KbArticleRecord>;
-  listKbArticleSummaries(): Promise<KbArticleSummaryRecord[]>;
-  getKbArticleBySlug(
-    slug: string
-  ): Promise<{ article: KbArticleRecord; sections: KbSectionRecord[] } | null>;
-  getKbArticleByTopicId(
-    topicId: string
-  ): Promise<{ article: KbArticleRecord; sections: KbSectionRecord[] } | null>;
-  getKbSectionById(sectionId: string): Promise<KbSectionRecord | null>;
-  upsertKbSection(input: UpsertKbSectionInput): Promise<KbSectionRecord>;
-  deleteKbSection(sectionId: string): Promise<boolean>;
-  listKbRevisionsByArticle(
-    articleId: string
-  ): Promise<KbRevisionWithSectionRecord[]>;
-  restoreKbRevision(
-    sectionId: string,
-    revisionId: string
-  ): Promise<KbSectionRecord | null>;
-  searchKb(query: string, limit?: number): Promise<KbSearchHit[]>;
+  upsertKbEntry(input: UpsertKbEntryInput): Promise<KbEntryRecord>;
+  listKbEntries(filter?: ListKbEntriesFilter): Promise<KbEntryRecord[]>;
+  getKbEntryById(id: string): Promise<KbEntryRecord | null>;
+  getKbEntryBySlug(slug: string): Promise<KbEntryRecord | null>;
+  deleteKbEntry(entryId: string): Promise<boolean>;
+  listKbEntrySubskills(filter?: {
+    entryId?: string;
+    topicId?: string;
+    subskillId?: string;
+  }): Promise<KbEntrySubskillRecord[]>;
+  listKbEntryLinks(entryId: string): Promise<KbEntryLinkRecord[]>;
+  upsertKbSuggestions(
+    inputs: UpsertKbSuggestionInput[]
+  ): Promise<KbSuggestionRecord[]>;
+  listKbSuggestions(filter?: {
+    topicId?: string;
+    subskillId?: string;
+    status?: KbSuggestionStatus;
+  }): Promise<KbSuggestionRecord[]>;
+  getKbSuggestionById(id: string): Promise<KbSuggestionRecord | null>;
+  updateKbSuggestionStatus(
+    id: string,
+    status: KbSuggestionStatus,
+    targetEntryId?: string | null
+  ): Promise<KbSuggestionRecord | null>;
+  searchKbEntries(
+    query: string,
+    options?: {
+      entryType?: KbEntryType;
+      topicId?: string;
+      limit?: number;
+    }
+  ): Promise<KbSearchHitRecord[]>;
 
   exportSnapshot(): Promise<SkillingSnapshot>;
   importSnapshot(snapshot: SkillingSnapshot): Promise<void>;

@@ -375,13 +375,26 @@ describe("Frontend client Web Crypto OAC SHA-256 signing & fetch SSE streaming",
       async extractFlashcardsFromSession() {
         return [];
       },
-      async synthesizeSubskillSection() {
+      async planKbEntries() {
+        return { suggestions: [] };
+      },
+      async generateKbEntry(input) {
         return {
-          sectionTitle: "s",
-          bodyMarkdown: "b",
-          pitfallsMarkdown: "",
-          overviewDeltaMarkdown: "",
-          changeSummary: "c",
+          title: input.requestedTitle,
+          shortDescription: "Short test description.",
+          appliesTo: ["PostgreSQL"],
+          confidence: 0.9,
+          body: {
+            oneSentence: "Test concept.",
+            mentalModel: "Mental model.",
+            howItWorksMarkdown: "Details.",
+            flowSteps: [],
+            misconceptions: [],
+            whyItMatters: "Matters.",
+            callouts: [],
+            checkYourself: [],
+          },
+          relatedLinks: [],
         };
       },
       async testConnection(cfg) {

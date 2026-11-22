@@ -4,7 +4,12 @@ import {
   CardStatusSchema,
   CardTypeSchema,
   FsrsStateSchema,
+  KbEntryStatusSchema,
+  KbEntrySubtypeSchema,
+  KbEntryTypeSchema,
+  KbLinkRelationSchema,
   KbRevisionTriggerSchema,
+  KbSuggestionStatusSchema,
   SessionStatusSchema,
   SubskillKbStatusSchema,
   TutorPhaseSchema,
@@ -106,39 +111,63 @@ export const SnapshotCardReviewSchema = z.object({
   reviewedAt: z.string(),
 });
 
-export const SnapshotKbArticleSchema = z.object({
+export const SnapshotKbEntrySchema = z.object({
   id: z.string().min(1),
-  topicId: z.string().min(1),
+  topicId: z.string().nullable(),
+  entryType: KbEntryTypeSchema,
+  subtype: KbEntrySubtypeSchema.nullable(),
   slug: z.string().min(1),
   title: z.string(),
-  overviewMarkdown: z.string(),
-  updatedAt: z.string(),
-});
-
-export const SnapshotKbSectionSchema = z.object({
-  id: z.string().min(1),
-  articleId: z.string().min(1),
-  subskillId: z.string().nullable(),
-  sortOrder: z.number().int(),
-  title: z.string(),
-  bodyMarkdown: z.string(),
-  pitfallsMarkdown: z.string(),
+  shortDescription: z.string(),
+  appliesToJson: z.string(),
+  bodyJson: z.string(),
+  searchText: z.string(),
+  status: KbEntryStatusSchema,
+  confidence: z.number(),
   sourceSessionIdsJson: z.string(),
   sourceCardIdsJson: z.string(),
   userEdited: z.boolean(),
   lastSynthesizedAt: z.string().nullable(),
+  createdAt: z.string(),
   updatedAt: z.string(),
 });
 
-export const SnapshotKbRevisionSchema = z.object({
+export const SnapshotKbEntrySubskillSchema = z.object({
+  entryId: z.string().min(1),
+  subskillId: z.string().min(1),
+  topicId: z.string().min(1),
+  sortOrder: z.number().int(),
+});
+
+export const SnapshotKbEntryLinkSchema = z.object({
+  fromEntryId: z.string().min(1),
+  toEntryId: z.string().min(1),
+  relation: KbLinkRelationSchema,
+});
+
+export const SnapshotKbEntryRevisionSchema = z.object({
   id: z.string().min(1),
-  sectionId: z.string().min(1),
+  entryId: z.string().min(1),
   triggerType: KbRevisionTriggerSchema,
   changeSummary: z.string(),
   snapshotTitle: z.string(),
-  snapshotBodyMarkdown: z.string(),
-  snapshotPitfallsMarkdown: z.string(),
+  snapshotShortDescription: z.string(),
+  snapshotBodyJson: z.string(),
   createdAt: z.string(),
+});
+
+export const SnapshotKbSuggestionSchema = z.object({
+  id: z.string().min(1),
+  topicId: z.string().min(1),
+  subskillId: z.string().nullable(),
+  entryType: KbEntryTypeSchema,
+  subtype: KbEntrySubtypeSchema.nullable(),
+  targetEntryId: z.string().nullable(),
+  proposedTitle: z.string(),
+  rationale: z.string(),
+  status: KbSuggestionStatusSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
 });
 
 export const SnapshotAppSettingSchema = z.object({
@@ -148,7 +177,7 @@ export const SnapshotAppSettingSchema = z.object({
 });
 
 export const SkillingSnapshotSchema = z.object({
-  version: z.literal(1),
+  version: z.literal(2),
   exportedAt: z.string(),
   topics: z.array(SnapshotTopicSchema),
   subskills: z.array(SnapshotSubskillSchema),
@@ -157,9 +186,11 @@ export const SkillingSnapshotSchema = z.object({
   misconceptions: z.array(SnapshotMisconceptionSchema),
   flashcards: z.array(SnapshotFlashcardSchema),
   cardReviews: z.array(SnapshotCardReviewSchema),
-  kbArticles: z.array(SnapshotKbArticleSchema),
-  kbSections: z.array(SnapshotKbSectionSchema),
-  kbRevisions: z.array(SnapshotKbRevisionSchema),
+  kbEntries: z.array(SnapshotKbEntrySchema),
+  kbEntrySubskills: z.array(SnapshotKbEntrySubskillSchema),
+  kbEntryLinks: z.array(SnapshotKbEntryLinkSchema),
+  kbEntryRevisions: z.array(SnapshotKbEntryRevisionSchema),
+  kbSuggestions: z.array(SnapshotKbSuggestionSchema),
   appSettings: z.array(SnapshotAppSettingSchema),
 });
 

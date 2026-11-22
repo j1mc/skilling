@@ -122,23 +122,191 @@ function createScriptedLlmService(): {
       ];
     },
 
-    async synthesizeSubskillSection(input) {
+    async planKbEntries(input) {
       calls.synthesis += 1;
+      const targetSub =
+        input.focusSubskillId ?? input.subskills[0]?.id ?? null;
+      const existingTitles = new Set(
+        input.existingEntries.map((e) => e.title.toLowerCase())
+      );
+      const suggestions = [
+        {
+          subskillId: targetSub,
+          entryType: "concept" as const,
+          subtype: null,
+          targetEntryId: null,
+          proposedTitle: "How PostgreSQL MVCC Determines Tuple Visibility",
+          rationale: "Explains xmin, xmax, and snapshots directly from your session.",
+        },
+        {
+          subskillId: targetSub,
+          entryType: "reference" as const,
+          subtype: "command" as const,
+          targetEntryId: null,
+          proposedTitle: "pg_stat_activity(1)",
+          rationale: "Shared system view reference for spotting long transactions.",
+        },
+      ].filter((s) => !existingTitles.has(s.proposedTitle.toLowerCase()));
+      return { suggestions };
+    },
+
+    async generateKbEntry(input) {
+      calls.synthesis += 1;
+      if (input.entryType === "task") {
+        return {
+          title: input.requestedTitle,
+          shortDescription: "Step-by-step diagnosis for blocked vacuum cleanup.",
+          appliesTo: ["PostgreSQL 16"],
+          confidence: 0.91,
+          body: {
+            scenario: "Dead tuples accumulate despite autovacuum running.",
+            doneWhen: "`n_dead_tup` drops and xmin horizon advances.",
+            prerequisites: ["Read access to pg_stat_activity"],
+            callouts: [
+              {
+                severity: "warning",
+                title: "Snapshot pinning",
+                body: "Idle in transaction connections hold back cleanup across all tables.",
+              },
+            ],
+            steps: [
+              {
+                stepNumber: 1,
+                title: "Check oldest active snapshot",
+                instruction: "Query `pg_stat_activity` for old `backend_xmin` values.",
+                command: "SELECT pid, state, backend_xmin FROM pg_stat_activity;",
+                expectedOutput: {
+                  text: " pid | state | backend_xmin\n 412 | idle in transaction | 10420",
+                  annotations: [
+                    {
+                      marker: 1,
+                      token: "backend_xmin",
+                      explanation: "Oldest snapshot horizon held by session",
+                    },
+                  ],
+                },
+                branches: [
+                  {
+                    ifYouSee: "backend_xmin is old",
+                    action: "Terminate or finish blocker",
+                    goToStep: null,
+                  },
+                ],
+              },
+            ],
+            verify: {
+              description: "Confirm dead tuple count falls after vacuum.",
+              command: "SELECT relname, n_dead_tup FROM pg_stat_user_tables;",
+            },
+            whyItWorked: "Releasing pinned snapshots lets autovacuum advance freeze horizon.",
+            variations: [],
+          },
+          relatedLinks: [],
+        };
+      }
+      if (input.entryType === "reference") {
+        return {
+          title: input.requestedTitle,
+          shortDescription: "Live backend connection and XID horizon view.",
+          appliesTo: ["PostgreSQL 14+"],
+          confidence: 0.94,
+          body: {
+            name: input.requestedTitle,
+            manualSection: "1",
+            summaryLine: `${input.requestedTitle} — inspect active backends and xmin horizons`,
+            synopsis: "SELECT pid, state, backend_xmin FROM pg_stat_activity;",
+            description: "System view reporting one row per server process and its snapshot horizon.",
+            options: [
+              {
+                option: "backend_xmin",
+                meaning: "Oldest transaction ID visible to backend",
+              },
+            ],
+            lookupRows: [],
+            examples: [
+              {
+                description: "List sessions holding old snapshots",
+                command: "SELECT pid, state, backend_xmin FROM pg_stat_activity ORDER BY age(backend_xmin) DESC;",
+                output: {
+                  text: " pid | state               | backend_xmin\n 412 | idle in transaction | 10420",
+                  annotations: [
+                    {
+                      marker: 1,
+                      token: "backend_xmin",
+                      explanation: "Snapshot horizon held by idle session",
+                    },
+                  ],
+                },
+              },
+            ],
+            outputFields: [
+              { field: "state", meaning: "Current execution state such as active or idle in transaction" },
+            ],
+            exitStatus: [],
+            files: [],
+            gotchas: [
+              {
+                severity: "note",
+                title: "Privilege visibility",
+                body: "Without superuser, non-owned queries show `<insufficient privilege>`.",
+              },
+            ],
+          },
+          relatedLinks: [],
+        };
+      }
+      if (input.entryType === "glossary") {
+        return {
+          title: input.requestedTitle,
+          shortDescription: "Heap tuple header field storing the creating transaction ID.",
+          appliesTo: ["PostgreSQL 16"],
+          confidence: 0.95,
+          body: {
+            term: input.requestedTitle,
+            aliases: ["creating xid"],
+            definition: "Transaction ID that inserted a specific heap tuple version.",
+            inContextExample: "`SELECT xmin, * FROM accounts;`",
+            distinctionNote: "Unlike `xmax`, `xmin` stays unchanged on UPDATE; the new row gets the new `xmin`.",
+          },
+          relatedLinks: [],
+        };
+      }
       return {
-        sectionTitle: `${input.subskillTitle}`,
-        bodyMarkdown: [
-          `## Core Invariant`,
-          "",
-          input.userEdited
-            ? "Merged update preserving user edits and newly graduated concepts."
-            : "PostgreSQL uses multiversion snapshots (`xmin`, `xmax`, snapshot active xids) so readers never block writers.",
-        ].join("\n"),
-        pitfallsMarkdown:
-          "- Do not confuse `COMMIT` with physical dead-tuple reclamation.",
-        overviewDeltaMarkdown: `Living reference covering **${input.topicTitle}** snapshots and storage.`,
-        changeSummary: input.userEdited
-          ? "Merged new insights with user notes"
-          : "Initial KB synthesis",
+        title: input.requestedTitle,
+        shortDescription: "PostgreSQL snapshot visibility compares tuple xmin and xmax against transaction snapshots.",
+        appliesTo: ["PostgreSQL 16"],
+        confidence: 0.92,
+        body: {
+          oneSentence: "Readers see committed heap versions created before their snapshot and deleted after it.",
+          mentalModel: "Every row carries birth (`xmin`) and expiration (`xmax`) stamps evaluated per transaction snapshot.",
+          howItWorksMarkdown: "PostgreSQL preserves multiple tuple versions so readers never block writers; `VACUUM` reclaims dead tuples later.",
+          flowSteps: [
+            { stage: "Insert", detail: "Writes `xmin = current_xid`, `xmax = 0`.", branch: "Committed before snapshot" },
+          ],
+          misconceptions: [
+            {
+              wrongBelief: "COMMIT immediately frees deleted tuple storage",
+              reality: "`COMMIT` only marks status; `VACUUM` reclaims space once snapshots pass `xmax`.",
+              fromYourSessions: true,
+            },
+          ],
+          whyItMatters: "Long idle-in-transaction sessions pin snapshots and stall dead tuple cleanup.",
+          callouts: [
+            {
+              severity: "important",
+              title: "Glossary check",
+              body: "Verify `xmin` versus `xmax` when inspecting bloated tables.",
+            },
+          ],
+          checkYourself: [
+            {
+              question: "Does `COMMIT` reclaim dead heap tuples?",
+              answer: "No — `VACUUM` reclaims them after older snapshots finish.",
+            },
+          ],
+          interviewAngle: "Be ready to explain snapshot isolation and vacuum freezing.",
+        },
+        relatedLinks: [],
       };
     },
 
@@ -472,18 +640,32 @@ describe("End-to-end Learning Loop: Intake -> Studio -> Curation & Auto-Approve 
 
       // Review card 1 (cohort not finished yet)
       const rev1 = await client.reviewCard(dueBefore.cards[0]!.id, { rating: 3 });
-      expect(rev1.graduatedSection).toBeNull();
+      expect(rev1.cohortReadyForKb).toBe(false);
 
-      // Review card 2 -> 100% of MVCC cohort meets rapid threshold -> auto-synthesizes to KB!
+      // Review card 2 -> 100% of MVCC cohort meets rapid threshold -> ready_to_migrate!
       const rev2 = await client.reviewCard(dueBefore.cards[1]!.id, { rating: 3 });
-      expect(rev2.graduatedSection).not.toBeNull();
-      expect(rev2.cohort?.kbStatus).toBe("migrated");
-      expect(calls.synthesis).toBe(1);
+      expect(rev2.cohortReadyForKb).toBe(true);
+      expect(rev2.cohort?.kbStatus).toBe("ready_to_migrate");
 
-      // 5. "Synthesize Now" bypass on studied second subskill (subVacuum has topic turns)
-      const synthNow = await client.synthesizeCohort(subVacuum.id);
-      expect(synthNow.section.title).toContain("Autovacuum");
-      expect(calls.synthesis).toBe(2);
+      // 5. Plan KB gaps (Pass 1) & generate structured KB pages directly (Pass 2)
+      const callsBeforePlan = calls.synthesis;
+      const planRes = await client.planKbEntries({
+        topicId,
+        subskillId: subMvcc.id,
+      });
+      expect(planRes.suggestions.length).toBeGreaterThanOrEqual(2);
+      expect(calls.synthesis).toBe(callsBeforePlan + 1);
+
+      const conceptSuggestion = planRes.suggestions.find(
+        (s) => s.entryType === "concept"
+      )!;
+      const generatedConcept = await client.generateKbEntry({
+        suggestionId: conceptSuggestion.id,
+      });
+      expect(generatedConcept.entry.entryType).toBe("concept");
+      expect(generatedConcept.entry.status).toBe("published");
+      expect("oneSentence" in generatedConcept.entry.body).toBe(true);
+      expect(calls.synthesis).toBe(callsBeforePlan + 2);
 
       // Adding a new manual card on a migrated subskill flips kbStatus -> update_pending
       const manual = await client.createCard({
@@ -525,62 +707,72 @@ describe("End-to-end Learning Loop: Intake -> Studio -> Curation & Auto-Approve 
       expect(autoClosed.session.status).toBe("closed");
       expect(autoClosed.committedCards).toHaveLength(2);
 
-      // 7. Living KB: search, edit overview/section, custom section, revisions & restore, exports
-      const kbCatalog = await client.getKbCatalog("snapshot");
-      expect(kbCatalog.articles.length).toBeGreaterThanOrEqual(1);
-      expect(kbCatalog.hits.length).toBeGreaterThanOrEqual(1);
-
-      const slug = synthNow.article.slug;
-      await client.updateKbOverview(slug, {
-        overviewMarkdown: "Edited topic overview notes.",
+      // 7. Typed KB: generate Task, shared Reference, and Glossary; browse Hub, Catalog, Glossary, Dismiss & Delete
+      const taskPage = await client.generateKbEntry({
+        entryType: "task",
+        subtype: "troubleshooting",
+        title: "Diagnose Blocked Vacuum Cleanup",
+        topicId,
+        subskillIds: [subVacuum.id],
       });
-      const editedSectionId = rev2.graduatedSection!.sectionId;
-      await client.updateKbSection(editedSectionId, {
-        title: "MVCC Visibility (Custom Notes)",
-        bodyMarkdown: "Custom user note preserved across syntheses.",
-        pitfallsMarkdown: "Watch long-running IDLE IN TRANSACTION sessions.",
-        changeSummary: "Added custom warning",
+      expect(taskPage.entry.entryType).toBe("task");
+      expect(taskPage.entry.topicId).toBe(topicId);
+
+      const refPage = await client.generateKbEntry({
+        entryType: "reference",
+        subtype: "command",
+        title: "pg_stat_activity(1)",
+        topicId,
+        subskillIds: [subMvcc.id],
       });
+      expect(refPage.entry.entryType).toBe("reference");
+      expect(refPage.entry.topicId).toBeNull();
 
-      const customSec = await client.createCustomKbSection(slug, {
-        title: "Production Diagnostic Queries",
-        bodyMarkdown: "```sql\nSELECT * FROM pg_stat_activity;\n```",
+      const glossaryPage = await client.generateKbEntry({
+        entryType: "glossary",
+        subtype: null,
+        title: "xmin",
+        topicId,
+        subskillIds: [subMvcc.id],
       });
+      expect(glossaryPage.entry.entryType).toBe("glossary");
+      expect(glossaryPage.entry.topicId).toBeNull();
 
-      // Subskill sections cannot be deleted, custom sections can
-      await expect(
-        client.deleteKbSection(editedSectionId)
-      ).rejects.toMatchObject({ status: 400 });
-      expect((await client.deleteKbSection(customSec.section.id)).deleted).toBe(
-        true
+      const topicDetail = await client.getTopicDetail(topicId);
+      const hub = await client.getKbTopicHub(topicDetail.topic.slug);
+      expect(hub.entries.length).toBeGreaterThanOrEqual(4);
+      expect(hub.subskills.some((s) => s.coverage.hasConcept)).toBe(true);
+
+      const fetchedConcept = await client.getKbEntry(generatedConcept.entry.slug);
+      expect("oneSentence" in fetchedConcept.entry.body).toBe(true);
+      expect(fetchedConcept.usedInTopics.length).toBeGreaterThanOrEqual(1);
+
+      const catalogConcept = await client.getKbCatalog({
+        type: "concept",
+        q: "snapshot",
+      });
+      expect(catalogConcept.hits.length).toBeGreaterThanOrEqual(1);
+
+      const catalogRefSearch = await client.getKbCatalog({
+        q: "ref:pg_stat_activity",
+      });
+      expect(
+        catalogRefSearch.hits.some((h) => h.entryType === "reference")
+      ).toBe(true);
+
+      const glossaryList = await client.listKbGlossary();
+      expect(glossaryList.items.some((g) => g.term === "xmin")).toBe(true);
+
+      const refSuggestion = planRes.suggestions.find(
+        (s) => s.entryType === "reference"
       );
+      if (refSuggestion) {
+        const dismissed = await client.dismissKbSuggestion(refSuggestion.id);
+        expect(dismissed.suggestion.status).toBe("dismissed");
+      }
 
-      // Re-synthesize edited section preserves userEdited flag & records ai_merge revision
-      await client.synthesizeCohort(subMvcc.id);
-      const { revisions } = await client.listKbRevisions(slug);
-      expect(revisions.length).toBeGreaterThanOrEqual(2);
-      const preEditRev = revisions.find((r) => r.triggerType === "user_edit");
-      expect(preEditRev).toBeDefined();
-      await client.restoreKbRevision(slug, preEditRev!.id);
-      const restoredArticle = await client.getKbArticle(slug);
-      const restoredSec = restoredArticle.sections.find(
-        (s) => s.id === editedSectionId
-      );
-      expect(restoredSec?.bodyMarkdown).toContain("multiversion snapshots");
-
-      // Exports: .md with YAML frontmatter + .zip archive magic header
-      const mdRes = await fetch(
-        `${_baseUrl}/api/kb/export?slug=${encodeURIComponent(slug)}`
-      );
-      expect(mdRes.status).toBe(200);
-      const mdBody = await mdRes.text();
-      expect(mdBody).toContain('title: "PostgreSQL MVCC Internals"');
-
-      const zipRes = await fetch(`${_baseUrl}/api/kb/export`);
-      expect(zipRes.status).toBe(200);
-      const zipBytes = Buffer.from(await zipRes.arrayBuffer());
-      expect(zipBytes[0]).toBe(0x50); // 'P'
-      expect(zipBytes[1]).toBe(0x4b); // 'K'
+      const deleted = await client.deleteKbEntry(taskPage.entry.id);
+      expect(deleted.deleted).toBe(true);
     }, service);
   });
 });

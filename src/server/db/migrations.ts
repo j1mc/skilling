@@ -265,6 +265,149 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    name: "002_typed_kb_schema",
+    up(db: Database.Database) {
+      db.exec(`
+        DROP TRIGGER IF EXISTS kb_sections_ai;
+        DROP TRIGGER IF EXISTS kb_sections_au;
+        DROP TRIGGER IF EXISTS kb_sections_ad;
+        DROP TRIGGER IF EXISTS kb_articles_au;
+        DROP TABLE IF EXISTS kb_search_fts;
+        DROP TABLE IF EXISTS kb_revisions;
+        DROP TABLE IF EXISTS kb_sections;
+        DROP TABLE IF EXISTS kb_articles;
+
+        CREATE TABLE IF NOT EXISTS kb_entries (
+          id TEXT PRIMARY KEY,
+          topic_id TEXT REFERENCES topics(id) ON DELETE CASCADE,
+          entry_type TEXT NOT NULL CHECK (
+            entry_type IN ('task', 'concept', 'reference', 'glossary')
+          ),
+          subtype TEXT,
+          slug TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL,
+          short_description TEXT NOT NULL DEFAULT '',
+          applies_to_json TEXT NOT NULL DEFAULT '[]',
+          body_json TEXT NOT NULL,
+          search_text TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'published' CHECK (
+            status IN ('draft', 'published')
+          ),
+          confidence REAL NOT NULL DEFAULT 0.85,
+          source_session_ids_json TEXT NOT NULL DEFAULT '[]',
+          source_card_ids_json TEXT NOT NULL DEFAULT '[]',
+          user_edited INTEGER NOT NULL DEFAULT 0 CHECK (user_edited IN (0, 1)),
+          last_synthesized_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_kb_entries_type_updated
+          ON kb_entries(entry_type, updated_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_kb_entries_topic_type
+          ON kb_entries(topic_id, entry_type);
+
+        CREATE TABLE IF NOT EXISTS kb_entry_subskills (
+          entry_id TEXT NOT NULL REFERENCES kb_entries(id) ON DELETE CASCADE,
+          subskill_id TEXT NOT NULL REFERENCES subskills(id) ON DELETE CASCADE,
+          topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (entry_id, subskill_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_kb_entry_subskills_subskill
+          ON kb_entry_subskills(subskill_id);
+
+        CREATE INDEX IF NOT EXISTS idx_kb_entry_subskills_topic
+          ON kb_entry_subskills(topic_id);
+
+        CREATE TABLE IF NOT EXISTS kb_entry_links (
+          from_entry_id TEXT NOT NULL REFERENCES kb_entries(id) ON DELETE CASCADE,
+          to_entry_id TEXT NOT NULL REFERENCES kb_entries(id) ON DELETE CASCADE,
+          relation TEXT NOT NULL CHECK (
+            relation IN ('see_also', 'uses', 'explains', 'defines')
+          ),
+          PRIMARY KEY (from_entry_id, to_entry_id, relation)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_kb_entry_links_to
+          ON kb_entry_links(to_entry_id);
+
+        CREATE TABLE IF NOT EXISTS kb_entry_revisions (
+          id TEXT PRIMARY KEY,
+          entry_id TEXT NOT NULL REFERENCES kb_entries(id) ON DELETE CASCADE,
+          trigger_type TEXT NOT NULL CHECK (
+            trigger_type IN ('ai_initial', 'ai_merge', 'user_edit', 'restore')
+          ),
+          change_summary TEXT NOT NULL DEFAULT '',
+          snapshot_title TEXT NOT NULL,
+          snapshot_short_description TEXT NOT NULL DEFAULT '',
+          snapshot_body_json TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_kb_entry_revisions_entry_time
+          ON kb_entry_revisions(entry_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS kb_suggestions (
+          id TEXT PRIMARY KEY,
+          topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+          subskill_id TEXT REFERENCES subskills(id) ON DELETE SET NULL,
+          entry_type TEXT NOT NULL CHECK (
+            entry_type IN ('task', 'concept', 'reference', 'glossary')
+          ),
+          subtype TEXT,
+          target_entry_id TEXT REFERENCES kb_entries(id) ON DELETE SET NULL,
+          proposed_title TEXT NOT NULL,
+          rationale TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (
+            status IN ('pending', 'generated', 'dismissed')
+          ),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_kb_suggestions_topic_status
+          ON kb_suggestions(topic_id, status);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS kb_entries_fts USING fts5(
+          entry_id UNINDEXED,
+          entry_type UNINDEXED,
+          slug UNINDEXED,
+          title,
+          short_description,
+          search_text
+        );
+
+        CREATE TRIGGER IF NOT EXISTS kb_entries_ai AFTER INSERT ON kb_entries BEGIN
+          INSERT INTO kb_entries_fts (
+            entry_id, entry_type, slug, title, short_description, search_text
+          ) VALUES (
+            NEW.id, NEW.entry_type, NEW.slug, NEW.title, NEW.short_description, NEW.search_text
+          );
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS kb_entries_au AFTER UPDATE ON kb_entries BEGIN
+          DELETE FROM kb_entries_fts WHERE entry_id = OLD.id;
+          INSERT INTO kb_entries_fts (
+            entry_id, entry_type, slug, title, short_description, search_text
+          ) VALUES (
+            NEW.id, NEW.entry_type, NEW.slug, NEW.title, NEW.short_description, NEW.search_text
+          );
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS kb_entries_ad AFTER DELETE ON kb_entries BEGIN
+          DELETE FROM kb_entries_fts WHERE entry_id = OLD.id;
+        END;
+
+        UPDATE subskills
+        SET kb_status = 'locked'
+        WHERE kb_status IN ('migrated', 'update_pending');
+      `);
+    },
+  },
 ];
 
 export function runMigrations(db: Database.Database): void {

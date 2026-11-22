@@ -120,13 +120,26 @@ describe("Phase 1 HTTP API", () => {
       async extractFlashcardsFromSession() {
         return [];
       },
-      async synthesizeSubskillSection() {
+      async planKbEntries() {
+        return { suggestions: [] };
+      },
+      async generateKbEntry(input) {
         return {
-          sectionTitle: "Test",
-          bodyMarkdown: "",
-          pitfallsMarkdown: "",
-          overviewDeltaMarkdown: "",
-          changeSummary: "init",
+          title: input.requestedTitle,
+          shortDescription: "Short test description.",
+          appliesTo: ["PostgreSQL"],
+          confidence: 0.9,
+          body: {
+            oneSentence: "Test concept.",
+            mentalModel: "Mental model.",
+            howItWorksMarkdown: "Details.",
+            flowSteps: [],
+            misconceptions: [],
+            whyItMatters: "Matters.",
+            callouts: [],
+            checkYourself: [],
+          },
+          relatedLinks: [],
         };
       },
       async testConnection(config) {

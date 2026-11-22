@@ -3,17 +3,19 @@ import type {
   CloseSessionResult,
   CohortSummary,
   CommitSessionCardsInput,
-  CreateCustomKbSectionInput,
   CreateManualCardInput,
   CreateTopicInput,
   FlashcardDto,
-  KbArticleDetail,
-  KbArticleSummary,
-  KbRevisionDto,
-  KbSearchHitDto,
+  GenerateKbEntryInput,
+  KbCatalogResponse,
+  KbEntryPageResponse,
+  KbGlossaryItemDto,
+  KbSuggestionDto,
+  KbTopicHubResponse,
   LearnIntakeInput,
   LearnIntakeResult,
   LLMProviderId,
+  PlanKbInput,
   ProviderModelsResponse,
   PublicSettings,
   RetentionPreset,
@@ -26,8 +28,6 @@ import type {
   TopicSummary,
   TutorPhase,
   UpdateCardInput,
-  UpdateKbOverviewInput,
-  UpdateKbSectionInput,
   UpdateSettingsInput,
   UpdateTopicInput,
   WorkspaceOverview,
@@ -253,15 +253,6 @@ function mapParsedSseEvent(
     );
   }
   return null;
-}
-
-function extractFilenameFromDisposition(
-  header: string | null,
-  fallback: string
-): string {
-  if (!header) return fallback;
-  const match = /filename="([^"]+)"/i.exec(header);
-  return match?.[1] || fallback;
 }
 
 export function createApiClient(options: ApiClientOptions = {}) {
@@ -626,106 +617,69 @@ export function createApiClient(options: ApiClientOptions = {}) {
         retentionPreset: RetentionPreset;
       }>(`/api/cohorts${suffix}`);
     },
-    synthesizeCohort(subskillId: string): Promise<{
-      article: { id: string; slug: string; title: string };
-      section: { id: string; title: string };
-    }> {
-      return requestJson(
-        `/api/cohorts/${encodeURIComponent(subskillId)}/synthesize`,
-        {
-          method: "POST",
-          body: "{}",
-        }
+    getKbCatalog(params?: {
+      type?: string;
+      topicId?: string;
+      q?: string;
+    }): Promise<KbCatalogResponse> {
+      const qs = new URLSearchParams();
+      if (params?.type && params.type !== "all") qs.set("type", params.type);
+      if (params?.topicId) qs.set("topicId", params.topicId);
+      if (params?.q?.trim()) qs.set("q", params.q.trim());
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      return requestJson<KbCatalogResponse>(`/api/kb${suffix}`);
+    },
+    listKbGlossary(): Promise<{ items: KbGlossaryItemDto[] }> {
+      return requestJson<{ items: KbGlossaryItemDto[] }>("/api/kb/glossary");
+    },
+    getKbTopicHub(topicSlug: string): Promise<KbTopicHubResponse> {
+      return requestJson<KbTopicHubResponse>(
+        `/api/kb/topics/${encodeURIComponent(topicSlug)}`
       );
     },
-    getKbCatalog(q?: string): Promise<{
-      articles: KbArticleSummary[];
-      cohorts: CohortSummary[];
-      hits: KbSearchHitDto[];
-      query: string;
-    }> {
-      const suffix = q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
-      return requestJson(`/api/kb${suffix}`);
-    },
-    getKbArticle(slug: string): Promise<KbArticleDetail> {
-      return requestJson<KbArticleDetail>(
-        `/api/kb/${encodeURIComponent(slug)}`
+    getKbEntry(slug: string): Promise<KbEntryPageResponse> {
+      return requestJson<KbEntryPageResponse>(
+        `/api/kb/entries/${encodeURIComponent(slug)}`
       );
     },
-    updateKbOverview(
-      slug: string,
-      input: UpdateKbOverviewInput
-    ): Promise<{ article: { id: string; slug: string; overviewMarkdown: string } }> {
-      return requestJson(`/api/kb/${encodeURIComponent(slug)}/overview`, {
-        method: "PUT",
-        body: JSON.stringify(input),
-      });
-    },
-    createCustomKbSection(
-      slug: string,
-      input: CreateCustomKbSectionInput
-    ): Promise<{ section: { id: string; title: string } }> {
-      return requestJson(`/api/kb/${encodeURIComponent(slug)}/sections`, {
+    planKbEntries(input: PlanKbInput): Promise<{
+      suggestions: KbSuggestionDto[];
+      createdCount: number;
+    }> {
+      return requestJson<{
+        suggestions: KbSuggestionDto[];
+        createdCount: number;
+      }>("/api/kb/plan", {
         method: "POST",
         body: JSON.stringify(input),
       });
     },
-    updateKbSection(
-      sectionId: string,
-      input: UpdateKbSectionInput
-    ): Promise<{ section: { id: string } }> {
-      return requestJson(`/api/kb/sections/${encodeURIComponent(sectionId)}`, {
-        method: "PATCH",
+    generateKbEntry(
+      input: GenerateKbEntryInput
+    ): Promise<KbEntryPageResponse> {
+      return requestJson<KbEntryPageResponse>("/api/kb/generate", {
+        method: "POST",
         body: JSON.stringify(input),
       });
     },
-    deleteKbSection(sectionId: string): Promise<{ deleted: boolean }> {
-      return requestJson<{ deleted: boolean }>(
-        `/api/kb/sections/${encodeURIComponent(sectionId)}`,
-        {
-          method: "DELETE",
-        }
-      );
-    },
-    listKbRevisions(slug: string): Promise<{ revisions: KbRevisionDto[] }> {
-      return requestJson<{ revisions: KbRevisionDto[] }>(
-        `/api/kb/${encodeURIComponent(slug)}/revisions`
-      );
-    },
-    restoreKbRevision(
-      slug: string,
-      revisionId: string
-    ): Promise<{ section: { id: string } }> {
-      return requestJson(
-        `/api/kb/${encodeURIComponent(slug)}/revisions/${encodeURIComponent(revisionId)}/restore`,
+    dismissKbSuggestion(
+      suggestionId: string
+    ): Promise<{ suggestion: KbSuggestionDto }> {
+      return requestJson<{ suggestion: KbSuggestionDto }>(
+        `/api/kb/suggestions/${encodeURIComponent(suggestionId)}/dismiss`,
         {
           method: "POST",
           body: "{}",
         }
       );
     },
-    async downloadKbExport(slug?: string): Promise<void> {
-      const suffix = slug ? `?slug=${encodeURIComponent(slug)}` : "";
-      const response = await executeWithAuthRetry(`/api/kb/export${suffix}`);
-      if (!response.ok) {
-        throw await parseErrorResponse(response);
-      }
-      const blob = await response.blob();
-      const defaultName = slug
-        ? `${slug}.md`
-        : "skilling-knowledgebase.zip";
-      const filename = extractFilenameFromDisposition(
-        response.headers.get("content-disposition"),
-        defaultName
+    deleteKbEntry(entryId: string): Promise<{ deleted: boolean }> {
+      return requestJson<{ deleted: boolean }>(
+        `/api/kb/entries/${encodeURIComponent(entryId)}`,
+        {
+          method: "DELETE",
+        }
       );
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
     getSettings(): Promise<PublicSettings> {
       return requestJson<PublicSettings>("/api/settings");
@@ -778,16 +732,14 @@ export const deleteCard = defaultClient.deleteCard;
 export const listDueCards = defaultClient.listDueCards;
 export const reviewCard = defaultClient.reviewCard;
 export const listCohorts = defaultClient.listCohorts;
-export const synthesizeCohort = defaultClient.synthesizeCohort;
 export const getKbCatalog = defaultClient.getKbCatalog;
-export const getKbArticle = defaultClient.getKbArticle;
-export const updateKbOverview = defaultClient.updateKbOverview;
-export const createCustomKbSection = defaultClient.createCustomKbSection;
-export const updateKbSection = defaultClient.updateKbSection;
-export const deleteKbSection = defaultClient.deleteKbSection;
-export const listKbRevisions = defaultClient.listKbRevisions;
-export const restoreKbRevision = defaultClient.restoreKbRevision;
-export const downloadKbExport = defaultClient.downloadKbExport;
+export const listKbGlossary = defaultClient.listKbGlossary;
+export const getKbTopicHub = defaultClient.getKbTopicHub;
+export const getKbEntry = defaultClient.getKbEntry;
+export const planKbEntries = defaultClient.planKbEntries;
+export const generateKbEntry = defaultClient.generateKbEntry;
+export const dismissKbSuggestion = defaultClient.dismissKbSuggestion;
+export const deleteKbEntry = defaultClient.deleteKbEntry;
 export const getSettings = defaultClient.getSettings;
 export const listProviderModels = defaultClient.listProviderModels;
 export const updateSettings = defaultClient.updateSettings;

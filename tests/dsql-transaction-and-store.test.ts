@@ -145,13 +145,16 @@ describe("DsqlDataStore SQL & integrity guarantees", () => {
         if (text.includes("FROM subskills") && text.includes("COUNT(*)::int")) {
           return { rows: [{ count: 1 }] } as never;
         }
-        if (text.includes("FROM kb_articles") && text.includes("COUNT(*)::int")) {
+        if (text.includes("FROM kb_entries") && text.includes("COUNT(*)::int")) {
           return { rows: [{ count: 1 }] } as never;
+        }
+        if (text.includes("FROM kb_suggestions") && text.includes("COUNT(*)::int")) {
+          return { rows: [{ count: 2 }] } as never;
         }
         if (text.includes("SELECT id FROM topics WHERE id = $1")) {
           return { rows: [{ id: "topic-big" }] } as never;
         }
-        if (text.includes("SELECT id FROM kb_articles WHERE topic_id = $1")) {
+        if (text.includes("SELECT id FROM kb_entries WHERE topic_id = $1")) {
           return { rows: [] } as never;
         }
         if (text.includes("SELECT id FROM messages WHERE") || text.includes("SELECT m.id FROM messages")) {
@@ -172,13 +175,14 @@ describe("DsqlDataStore SQL & integrity guarantees", () => {
           return {
             rows: [
               {
-                doc_kind: "section",
-                article_id: "art-1",
-                article_slug: "postgres-indexes",
-                article_title: "PostgreSQL Indexes",
-                section_id: "sec-1",
-                section_title: "B-Tree",
-                body_text: "Logarithmic lookup",
+                entry_id: "entry-1",
+                entry_type: "concept",
+                subtype: null,
+                slug: "btree-lookup",
+                title: "B-Tree Indexing",
+                short_description: "Logarithmic lookup in PostgreSQL.",
+                topic_id: "topic-1",
+                search_text: "Logarithmic lookup in PostgreSQL.",
                 rank_score: 7.5,
               },
             ],
@@ -188,13 +192,14 @@ describe("DsqlDataStore SQL & integrity guarantees", () => {
           return {
             rows: [
               {
-                doc_kind: "section",
-                article_id: "art-1",
-                article_slug: "ipv6",
-                article_title: "IPv6",
-                section_id: "sec-2",
-                section_title: "Loopback",
-                body_text: "Use ::1 for loopback",
+                entry_id: "entry-2",
+                entry_type: "reference",
+                subtype: "command",
+                slug: "ipv6-loopback",
+                title: "IPv6 Loopback",
+                short_description: "Use ::1 for loopback",
+                topic_id: null,
+                search_text: "Use ::1 for loopback",
               },
             ],
           } as never;
@@ -224,22 +229,31 @@ describe("DsqlDataStore SQL & integrity guarantees", () => {
                 throw err;
               }
             }
-            if (text.includes("SELECT * FROM kb_articles WHERE topic_id = $1")) {
+            if (text.includes("SELECT * FROM kb_entries WHERE id = $1")) {
               return {
                 rows: [
                   {
-                    id: "art-1",
+                    id: "entry-1",
                     topic_id: "topic-1",
-                    slug: "old-slug",
-                    title: "PostgreSQL Indexes",
-                    overview_markdown: "Overview text",
+                    entry_type: "concept",
+                    subtype: null,
+                    slug: "btree-lookup",
+                    title: "B-Tree Indexing",
+                    short_description: "Logarithmic lookup.",
+                    applies_to_json: '["PostgreSQL 16"]',
+                    body_json: "{}",
+                    search_text: "Logarithmic lookup",
+                    status: "published",
+                    confidence: 0.9,
+                    source_session_ids_json: "[]",
+                    source_card_ids_json: "[]",
+                    user_edited: 0,
+                    last_synthesized_at: "2026-01-01T00:00:00.000Z",
+                    created_at: "2026-01-01T00:00:00.000Z",
                     updated_at: "2026-01-01T00:00:00.000Z",
                   },
                 ],
               } as never;
-            }
-            if (text.includes("SELECT title FROM kb_articles WHERE id = $1")) {
-              return { rows: [{ title: "PostgreSQL Indexes" }] } as never;
             }
             return { rows: [], rowCount: 1 } as never;
           },
@@ -275,39 +289,45 @@ describe("DsqlDataStore SQL & integrity guarantees", () => {
     expect(messageInsertAttempts).toBe(2);
     expect(msg.seq).toBe(4);
 
-    // Slug-only article update must skip kb_search_tokens re-index
-    const beforeTokenDeletes = executed.filter((q) =>
-      q.sql.includes("DELETE FROM kb_search_tokens")
-    ).length;
-    await store.upsertKbArticle({
+    // Typed KB entry upsert updates kb_search_tokens transactionally & records revision
+    await store.upsertKbEntry({
+      id: "entry-1",
       topicId: "topic-1",
-      slug: "new-slug",
-      title: "PostgreSQL Indexes",
-      overviewMarkdown: "Overview text",
-    });
-    const afterTokenDeletes = executed.filter((q) =>
-      q.sql.includes("DELETE FROM kb_search_tokens")
-    ).length;
-    expect(afterTokenDeletes).toBe(beforeTokenDeletes);
-
-    // Section upsert updates kb_search_tokens transactionally
-    await store.upsertKbSection({
-      articleId: "art-1",
+      entryType: "concept",
+      slug: "btree-lookup",
       title: "B-Tree Indexing",
-      bodyMarkdown: "Logarithmic lookup in PostgreSQL.",
+      shortDescription: "Logarithmic lookup in PostgreSQL.",
+      appliesToJson: '["PostgreSQL 16"]',
+      bodyJson: JSON.stringify({
+        oneSentence: "Balanced search tree.",
+        mentalModel: "Sorted directory tree.",
+        howItWorksMarkdown: "Logarithmic lookup in PostgreSQL.",
+        flowSteps: [],
+        misconceptions: [],
+        whyItMatters: "Range scans.",
+        callouts: [],
+        checkYourself: [],
+      }),
+      searchText: "Logarithmic lookup in PostgreSQL.",
+      subskillLinks: [{ subskillId: "sub-1", topicId: "topic-1", sortOrder: 1 }],
     });
+    expect(
+      executed.some((q) =>
+        q.sql.includes("DELETE FROM kb_search_tokens WHERE entry_id = $1")
+      )
+    ).toBe(true);
     expect(
       executed.some((q) => q.sql.includes("INSERT INTO kb_search_tokens"))
     ).toBe(true);
 
-    const hits = await store.searchKb("PostgreSQL ind");
-    expect(hits[0]?.articleSlug).toBe("postgres-indexes");
+    const hits = await store.searchKbEntries("PostgreSQL ind");
+    expect(hits[0]?.slug).toBe("btree-lookup");
     expect(
       executed.some((q) => q.sql.includes("st.token >= $") && q.sql.includes("st.token < $"))
     ).toBe(true);
 
-    const symHits = await store.searchKb("::1");
-    expect(symHits[0]?.articleSlug).toBe("ipv6");
+    const symHits = await store.searchKbEntries("::1");
+    expect(symHits[0]?.slug).toBe("ipv6-loopback");
 
     // Chunked leaf-to-root delete <= 500 rows/tx and zero ctid
     const deleted = await store.deleteTopic("topic-big");
@@ -357,32 +377,61 @@ describe("SqliteDataStore & portable .json.gz snapshot roundtrip", () => {
           status: "active",
         },
       ]);
-      const article = await source.upsertKbArticle({
+      const entry = await source.upsertKbEntry({
         topicId: topic.id,
-        slug: topic.slug,
-        title: topic.title,
-        overviewMarkdown: "Distributed SQL overview",
+        entryType: "concept",
+        subtype: null,
+        slug: "occ-retries",
+        title: "How Aurora DSQL Handles OCC Retries",
+        shortDescription: "Optimistic concurrency conflicts require retryable transactions.",
+        appliesToJson: '["Aurora DSQL"]',
+        bodyJson: JSON.stringify({
+          oneSentence: "Aurora DSQL uses optimistic concurrency control without locks.",
+          mentalModel: "First committer wins; conflicting writers retry.",
+          howItWorksMarkdown: "Retry SQLSTATE 40001 and OC000 with full-jitter backoff.",
+          flowSteps: [],
+          misconceptions: [],
+          whyItMatters: "Never hold transactions open across LLM calls.",
+          callouts: [],
+          checkYourself: [],
+        }),
+        searchText: "Retry 40001 and OC000 with full-jitter backoff.",
+        subskillLinks: [{ subskillId: sub.id, topicId: topic.id, sortOrder: 1 }],
       });
-      const section = await source.upsertKbSection({
-        articleId: article.id,
-        subskillId: sub.id,
-        sortOrder: 1,
-        title: "OCC Retries",
-        bodyMarkdown: "Retry 40001 with jittered backoff.",
-        pitfallsMarkdown: "Avoid holding locks across LLM calls.",
-      });
-      await source.upsertKbSection({
-        id: section.id,
-        articleId: article.id,
-        subskillId: sub.id,
-        sortOrder: 1,
-        title: "OCC Retries Updated",
-        bodyMarkdown: "Retry 40001 and OC000 with full-jitter backoff.",
-        pitfallsMarkdown: "Never hold transactions across LLM streams.",
+      await source.upsertKbEntry({
+        id: entry.id,
+        topicId: topic.id,
+        entryType: "concept",
+        subtype: null,
+        slug: entry.slug,
+        title: "How Aurora DSQL Handles OCC Retries",
+        shortDescription: "Updated OCC retry guide.",
+        appliesToJson: '["Aurora DSQL"]',
+        bodyJson: entry.bodyJson,
+        searchText: "Retry 40001 and OC000 with jittered backoff.",
         changeSummary: "Added OC000 detail",
+      });
+      await source.upsertKbEntry({
+        topicId: null,
+        entryType: "glossary",
+        subtype: null,
+        slug: "occ",
+        title: "Optimistic Concurrency Control",
+        shortDescription: "Concurrency control assuming rare conflicts at commit.",
+        appliesToJson: '["Aurora DSQL"]',
+        bodyJson: JSON.stringify({
+          term: "Optimistic Concurrency Control",
+          aliases: ["OCC"],
+          definition: "Validate read/write sets at commit time instead of holding locks.",
+          inContextExample: "Transactions abort with SQLSTATE 40001 on write skew.",
+        }),
+        searchText: "Optimistic Concurrency Control OCC 40001",
+        subskillLinks: [{ subskillId: sub.id, topicId: topic.id, sortOrder: 2 }],
       });
 
       const snapshot = await source.exportSnapshot();
+      expect(snapshot.version).toBe(2);
+      expect(snapshot.kbEntries).toHaveLength(2);
       expect(
         snapshot.appSettings.some((s) => s.key.startsWith("api_key_"))
       ).toBe(false);
@@ -400,9 +449,9 @@ describe("SqliteDataStore & portable .json.gz snapshot roundtrip", () => {
       const importedSubskills = await target.listSubskillsByTopic(topic.id);
       expect(importedSubskills).toHaveLength(1);
 
-      const searchResults = await target.searchKb("OC000");
+      const searchResults = await target.searchKbEntries("OC000");
       expect(searchResults.length).toBeGreaterThan(0);
-      expect(searchResults[0]?.articleSlug).toBe(topic.slug);
+      expect(searchResults[0]?.slug).toBe(entry.slug);
     } finally {
       await source.close();
       await target.close();
