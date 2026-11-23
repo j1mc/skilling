@@ -160,8 +160,8 @@ export class CookieStorage {
     }
     this.expireChunksAndMeta(existing, key, chunks.length);
     this.writeCookie(`${key}.chunks`, String(chunks.length), maxAgeSeconds);
-    for (let i = 0; i < chunks.length; i += 1) {
-      this.writeCookie(`${key}.${i}`, chunks[i], maxAgeSeconds);
+    for (const [i, chunk] of chunks.entries()) {
+      this.writeCookie(`${key}.${i}`, chunk, maxAgeSeconds);
     }
   }
 

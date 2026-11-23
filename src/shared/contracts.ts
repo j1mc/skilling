@@ -7,8 +7,10 @@ import {
   KbGlossaryBodySchema,
   KbLinkRelationSchema,
   KbReferenceBodySchema,
+  KbReferenceSubtypeSchema,
   KbSuggestionStatusSchema,
   KbTaskBodySchema,
+  KbTaskSubtypeSchema,
 } from "./kbSchemas.js";
 
 export * from "./kbSchemas.js";
@@ -506,13 +508,38 @@ export const KbEntrySummaryDtoSchema = z.object({
 });
 export type KbEntrySummaryDto = z.infer<typeof KbEntrySummaryDtoSchema>;
 
-export const KbEntryDetailDtoSchema = KbEntrySummaryDtoSchema.extend({
-  body: KbEntryBodyDtoSchema,
+const KbEntryDetailBaseSchema = KbEntrySummaryDtoSchema.omit({
+  entryType: true,
+  subtype: true,
+}).extend({
   sourceSessionIds: z.array(z.string()),
   sourceCardIds: z.array(z.string()),
   lastSynthesizedAt: z.string().nullable(),
   createdAt: z.string(),
 });
+
+export const KbEntryDetailDtoSchema = z.discriminatedUnion("entryType", [
+  KbEntryDetailBaseSchema.extend({
+    entryType: z.literal("task"),
+    subtype: KbTaskSubtypeSchema.nullable(),
+    body: KbTaskBodySchema,
+  }),
+  KbEntryDetailBaseSchema.extend({
+    entryType: z.literal("concept"),
+    subtype: z.null(),
+    body: KbConceptBodySchema,
+  }),
+  KbEntryDetailBaseSchema.extend({
+    entryType: z.literal("reference"),
+    subtype: KbReferenceSubtypeSchema.nullable(),
+    body: KbReferenceBodySchema,
+  }),
+  KbEntryDetailBaseSchema.extend({
+    entryType: z.literal("glossary"),
+    subtype: z.null(),
+    body: KbGlossaryBodySchema,
+  }),
+]);
 export type KbEntryDetailDto = z.infer<typeof KbEntryDetailDtoSchema>;
 
 export const KbRelatedLinkDtoSchema = z.object({

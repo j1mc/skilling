@@ -22,13 +22,9 @@ import { Timestamp } from "@astryxdesign/core/Timestamp";
 import { useToast } from "@astryxdesign/core/Toast";
 import { Token } from "@astryxdesign/core/Token";
 import type {
-  KbConceptBody,
   KbEntryPageResponse,
-  KbGlossaryBody,
   KbGlossaryItemDto,
   KbLinkRelation,
-  KbReferenceBody,
-  KbTaskBody,
 } from "../../shared/contracts.js";
 import {
   deleteKbEntry,
@@ -165,9 +161,7 @@ export function KbEntryPage() {
   function renderSidePanelContent(data: KbEntryPageResponse) {
     const { entry, relatedLinks, usedInTopics } = data;
     const conceptInterviewAngle =
-      entry.entryType === "concept"
-        ? (entry.body as KbConceptBody).interviewAngle
-        : null;
+      entry.entryType === "concept" ? entry.body.interviewAngle : null;
 
     return (
       <VStack gap={4}>
@@ -256,21 +250,21 @@ export function KbEntryPage() {
       case "task":
         return (
           <KbTaskView
-            body={entry.body as KbTaskBody}
+            body={entry.body}
             glossaryTerms={glossaryTerms}
           />
         );
       case "concept":
         return (
           <KbConceptView
-            body={entry.body as KbConceptBody}
+            body={entry.body}
             glossaryTerms={glossaryTerms}
           />
         );
       case "reference":
         return (
           <KbReferenceView
-            body={entry.body as KbReferenceBody}
+            body={entry.body}
             confidence={entry.confidence}
             glossaryTerms={glossaryTerms}
             relatedLinks={relatedLinks}
@@ -279,7 +273,7 @@ export function KbEntryPage() {
       case "glossary":
         return (
           <KbGlossaryView
-            body={entry.body as KbGlossaryBody}
+            body={entry.body}
             entrySlug={entry.slug}
             glossaryTerms={glossaryTerms}
           />

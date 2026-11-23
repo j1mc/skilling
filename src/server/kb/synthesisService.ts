@@ -5,7 +5,6 @@ import type {
   KbEntrySubtype,
   KbEntrySummaryDto,
   KbEntryType,
-  KbGlossaryBody,
   KbGlossaryItemDto,
   KbRelatedLinkDto,
   KbSuggestionDto,
@@ -16,6 +15,7 @@ import {
   flattenKbEntrySearchText,
   isSharedKbEntryType,
   parseKbEntryBody,
+  parseTypedKbEntryBody,
 } from "../../shared/contracts.js";
 import { slugifyTitle } from "../db/sqliteDataStore.js";
 import type {
@@ -444,12 +444,12 @@ export async function generateKbEntryFromInput(params: {
     ])
   );
 
+  const typedBody = parseTypedKbEntryBody(entryType, generated.body);
   const searchText = flattenKbEntrySearchText({
-    entryType,
+    ...typedBody,
     title: generated.title,
     shortDescription: generated.shortDescription,
     appliesTo: generated.appliesTo,
-    body: generated.body,
   });
 
   const subskillLinks =
@@ -750,14 +750,7 @@ export async function buildKbEntryPageResponse(
   );
 
   const summaryDto = toEntrySummaryDto(entry, topicById, subRefsByEntry);
-  const detailDto: KbEntryDetailDto = {
-    ...summaryDto,
-    body: parseKbEntryBody(entry.entryType, entry.bodyJson),
-    sourceSessionIds: parseJsonStringArray(entry.sourceSessionIdsJson),
-    sourceCardIds: parseJsonStringArray(entry.sourceCardIdsJson),
-    lastSynthesizedAt: entry.lastSynthesizedAt,
-    createdAt: entry.createdAt,
-  };
+  const detailDto = buildEntryDetailDto(entry, summaryDto);
 
   const linkedById = new Map(linkedRecords.map((r) => [r.id, r]));
   const relatedLinks: KbRelatedLinkDto[] = [];
@@ -793,6 +786,87 @@ export async function buildKbEntryPageResponse(
   };
 }
 
+function buildEntryDetailDto(
+  entry: KbEntryRecord,
+  summaryDto: KbEntrySummaryDto
+): KbEntryDetailDto {
+  const base = {
+    id: summaryDto.id,
+    topicId: summaryDto.topicId,
+    topicSlug: summaryDto.topicSlug,
+    topicTitle: summaryDto.topicTitle,
+    slug: summaryDto.slug,
+    title: summaryDto.title,
+    shortDescription: summaryDto.shortDescription,
+    appliesTo: summaryDto.appliesTo,
+    status: summaryDto.status,
+    confidence: summaryDto.confidence,
+    userEdited: summaryDto.userEdited,
+    subskills: summaryDto.subskills,
+    updatedAt: summaryDto.updatedAt,
+    sourceSessionIds: parseJsonStringArray(entry.sourceSessionIdsJson),
+    sourceCardIds: parseJsonStringArray(entry.sourceCardIdsJson),
+    lastSynthesizedAt: entry.lastSynthesizedAt,
+    createdAt: entry.createdAt,
+  };
+
+  switch (entry.entryType) {
+    case "task":
+      return {
+        ...base,
+        entryType: "task",
+        subtype:
+          entry.subtype === "troubleshooting" || entry.subtype === "procedure"
+            ? entry.subtype
+            : null,
+        body: parseKbEntryBody("task", entry.bodyJson),
+      };
+    case "concept":
+      return {
+        ...base,
+        entryType: "concept",
+        subtype: null,
+        body: parseKbEntryBody("concept", entry.bodyJson),
+      };
+    case "reference":
+      return {
+        ...base,
+        entryType: "reference",
+        subtype:
+          entry.subtype === "command" ||
+          entry.subtype === "config_file" ||
+          entry.subtype === "lookup_table"
+            ? entry.subtype
+            : null,
+        body: parseKbEntryBody("reference", entry.bodyJson),
+      };
+    case "glossary":
+      return {
+        ...base,
+        entryType: "glossary",
+        subtype: null,
+        body: parseKbEntryBody("glossary", entry.bodyJson),
+      };
+  }
+}
+
+export async function dismissKbSuggestionById(
+  store: DataStore,
+  suggestionId: string
+): Promise<KbSuggestionDto | null> {
+  const updated = await store.updateKbSuggestionStatus(suggestionId, "dismissed");
+  if (!updated) {
+    return null;
+  }
+  const subskill = updated.subskillId
+    ? await store.getSubskillById(updated.subskillId)
+    : null;
+  const subTitleMap = subskill
+    ? new Map([[subskill.id, subskill.title]])
+    : new Map<string, string>();
+  return toSuggestionDto(updated, subTitleMap);
+}
+
 export async function listKbGlossaryItems(
   store: DataStore
 ): Promise<KbGlossaryItemDto[]> {
@@ -804,7 +878,7 @@ export async function listKbGlossaryItems(
   const items: KbGlossaryItemDto[] = [];
   for (const entry of entries) {
     try {
-      const body = parseKbEntryBody("glossary", entry.bodyJson) as KbGlossaryBody;
+      const body = parseKbEntryBody("glossary", entry.bodyJson);
       items.push({
         id: entry.id,
         slug: entry.slug,

@@ -79,6 +79,10 @@ function createScriptedLlmService(): {
       }
 
       const firstSub = input.subskills[0];
+      if (!firstSub) {
+        yield { type: "done", fullText: "No subskill selected." };
+        return;
+      }
       yield {
         type: "state_patch",
         tutorPhase: "teaching",

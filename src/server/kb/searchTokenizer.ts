@@ -213,13 +213,14 @@ export function porterStem(input: string): string {
   // Step 1b
   const eedMatch = /^(.+?)eed$/.exec(w);
   if (eedMatch) {
-    if (MGR0.test(eedMatch[1])) {
+    if (eedMatch[1] && MGR0.test(eedMatch[1])) {
       w = w.slice(0, -1);
     }
   } else {
     const edIngMatch = /^(.+?)(ed|ing)$/.exec(w);
-    if (edIngMatch && S_VOWEL.test(edIngMatch[1])) {
-      w = edIngMatch[1];
+    const stem = edIngMatch?.[1];
+    if (stem && S_VOWEL.test(stem)) {
+      w = stem;
       if (/(at|bl|iz)$/.test(w)) {
         w += "e";
       } else if (END_DOUBLE_CONSONANT.test(w)) {
@@ -232,7 +233,7 @@ export function porterStem(input: string): string {
 
   // Step 1c
   const yMatch = /^(.+?)y$/.exec(w);
-  if (yMatch && S_VOWEL.test(yMatch[1])) {
+  if (yMatch?.[1] && S_VOWEL.test(yMatch[1])) {
     w = yMatch[1] + "i";
   }
 
@@ -241,14 +242,20 @@ export function porterStem(input: string): string {
     /^(.+?)(ational|tional|enci|anci|izer|bli|alli|entli|eli|ousli|ization|ation|ator|alism|iveness|fulness|ousness|aliti|iviti|biliti|logi)$/.exec(
       w
     );
-  if (step2Match && MGR0.test(step2Match[1])) {
-    w = step2Match[1] + STEP2_LIST[step2Match[2]];
+  const step2Stem = step2Match?.[1];
+  const step2Suffix = step2Match?.[2];
+  const step2Replacement = step2Suffix ? STEP2_LIST[step2Suffix] : undefined;
+  if (step2Stem && step2Replacement !== undefined && MGR0.test(step2Stem)) {
+    w = step2Stem + step2Replacement;
   }
 
   // Step 3
   const step3Match = /^(.+?)(icate|ative|alize|iciti|ical|ful|ness)$/.exec(w);
-  if (step3Match && MGR0.test(step3Match[1])) {
-    w = step3Match[1] + STEP3_LIST[step3Match[2]];
+  const step3Stem = step3Match?.[1];
+  const step3Suffix = step3Match?.[2];
+  const step3Replacement = step3Suffix ? STEP3_LIST[step3Suffix] : undefined;
+  if (step3Stem && step3Replacement !== undefined && MGR0.test(step3Stem)) {
+    w = step3Stem + step3Replacement;
   }
 
   // Step 4
@@ -257,22 +264,26 @@ export function porterStem(input: string): string {
       w
     );
   if (step4Match) {
-    if (MGR1.test(step4Match[1])) {
+    if (step4Match[1] && MGR1.test(step4Match[1])) {
       w = step4Match[1];
     }
   } else {
     const ionMatch = /^(.+?)(s|t)(ion)$/.exec(w);
-    if (ionMatch && MGR1.test(ionMatch[1] + ionMatch[2])) {
-      w = ionMatch[1] + ionMatch[2];
+    const ionBase =
+      ionMatch?.[1] !== undefined && ionMatch[2] !== undefined
+        ? ionMatch[1] + ionMatch[2]
+        : undefined;
+    if (ionBase && MGR1.test(ionBase)) {
+      w = ionBase;
     }
   }
 
   // Step 5a
   const eMatch = /^(.+?)e$/.exec(w);
-  if (eMatch) {
-    const stem = eMatch[1];
-    if (MGR1.test(stem) || (MEQ1.test(stem) && !END_CVC.test(stem))) {
-      w = stem;
+  const eStem = eMatch?.[1];
+  if (eStem !== undefined) {
+    if (MGR1.test(eStem) || (MEQ1.test(eStem) && !END_CVC.test(eStem))) {
+      w = eStem;
     }
   }
 
@@ -412,8 +423,9 @@ export function parseSearchQuery(rawQuery: string): ParsedSearchQuery {
   const endsWithWhitespace = /\s$/.test(rawQuery);
   if (!endsWithWhitespace) {
     const lastWordMatch = trimmed.match(/([A-Za-z0-9_-]+)$/);
-    if (lastWordMatch) {
-      const delimiterParts = lastWordMatch[1].split(/[_-]+/).filter(Boolean);
+    const lastWord = lastWordMatch?.[1];
+    if (lastWord) {
+      const delimiterParts = lastWord.split(/[_-]+/).filter(Boolean);
       const subParts: string[] = [];
       for (const part of delimiterParts) {
         subParts.push(...splitCamelCaseSegments(part));
@@ -422,7 +434,7 @@ export function parseSearchQuery(rawQuery: string): ParsedSearchQuery {
         .map((p) => p.toLowerCase())
         .filter((p) => p.length >= 2 && !STOPWORDS.has(p))
         .map((p) => porterStem(p));
-      const lastTokens = tokenizeText(lastWordMatch[1]);
+      const lastTokens = tokenizeText(lastWord);
       const lastToken =
         stemmedParts[stemmedParts.length - 1] ??
         lastTokens[lastTokens.length - 1];
@@ -468,12 +480,12 @@ export function parseTypedKbQuery(rawQuery: string): {
 } {
   const trimmed = rawQuery.trim();
   const match = /^([a-zA-Z]+):\s*(.*)$/.exec(trimmed);
-  if (match) {
+  if (match?.[1]) {
     const mapped = TYPED_QUERY_PREFIX_MAP[match[1].toLowerCase()];
     if (mapped) {
       return {
         entryTypeFilter: mapped,
-        textQuery: match[2].trim(),
+        textQuery: (match[2] ?? "").trim(),
       };
     }
   }

@@ -44,7 +44,7 @@ function roundMetric(val: number): number {
 }
 
 function initStability(rating: FsrsRating): number {
-  return Math.max(0.1, W[rating - 1]);
+  return Math.max(0.1, W[rating - 1] ?? W[0]);
 }
 
 function initDifficulty(rating: FsrsRating): number {

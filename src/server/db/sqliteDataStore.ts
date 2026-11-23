@@ -1850,14 +1850,15 @@ export function createSqliteDataStore(
     async upsertKbSuggestions(
       inputs: UpsertKbSuggestionInput[]
     ): Promise<KbSuggestionRecord[]> {
-      if (inputs.length === 0) return [];
+      const first = inputs[0];
+      if (!first) return [];
       const now = new Date().toISOString();
       const tx = db.transaction(() => {
         const existingPending = db
           .prepare(
             "SELECT * FROM kb_suggestions WHERE topic_id = ? AND status = 'pending'"
           )
-          .all(inputs[0].topicId) as Array<
+          .all(first.topicId) as Array<
           Parameters<typeof mapKbSuggestionRow>[0]
         >;
 

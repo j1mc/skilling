@@ -515,7 +515,7 @@ export function createLLMService(
     systemPrompt: string;
     userContent: string;
     maxTokens: number;
-    schema: z.ZodType<T>;
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>;
     configOverride?: ResolvedLLMConfig;
     callerSignal?: AbortSignal;
   }): Promise<T> {
@@ -680,9 +680,7 @@ export function createLLMService(
         );
         recordModelSuccess(cfg);
         return filterExtractedCards(
-          // generateJson infers T from the schema's input side, where the
-          // .catch() fields are `unknown`; the parsed output is typed here.
-          res.cards as z.output<typeof CandidateFlashcardsEnvelopeSchema>["cards"],
+          res.cards,
           input.transcript,
           input.existingFronts
         );
@@ -705,12 +703,12 @@ export function createLLMService(
     },
 
     async planKbEntries(input: KbPlanInput): Promise<KbPlanResult> {
-      return executeTaskJsonWithFailover({
+      return executeTaskJsonWithFailover<KbPlanResult>({
         task: "synthesis",
         systemPrompt: buildKbPlanSystemPrompt(input.topicTitle),
         userContent: buildKbPlanUserPayload(input),
         maxTokens: 2048,
-        schema: KbPlanResultSchema as z.ZodType<KbPlanResult>,
+        schema: KbPlanResultSchema,
         configOverride: input.configOverride,
         callerSignal: input.signal,
       });
@@ -719,14 +717,12 @@ export function createLLMService(
     async generateKbEntry(
       input: KbGenerateEntryInput
     ): Promise<KbGeneratedEntryResult> {
-      return executeTaskJsonWithFailover({
+      return executeTaskJsonWithFailover<KbGeneratedEntryResult>({
         task: "synthesis",
         systemPrompt: buildKbWriteSystemPrompt(input.entryType, input.subtype),
         userContent: buildKbWriteUserPayload(input),
         maxTokens: 4096,
-        schema: buildKbWriteEnvelopeSchema(
-          input.entryType
-        ) as z.ZodType<KbGeneratedEntryResult>,
+        schema: buildKbWriteEnvelopeSchema(input.entryType),
         configOverride: input.configOverride,
         callerSignal: input.signal,
       });

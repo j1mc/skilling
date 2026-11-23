@@ -37,7 +37,9 @@ describe("Auxiliary Lambda handlers", () => {
       circuitOpen: true,
     });
     expect(sentCommands).toHaveLength(1);
-    expect(sentCommands[0].input).toEqual({
+    const firstCmd = sentCommands[0];
+    if (!firstCmd) throw new Error("Expected sent SSM command");
+    expect(firstCmd.input).toEqual({
       Name: "/skilling/prod/runtime/circuit-open",
       Type: "String",
       Value: "true",
@@ -93,13 +95,15 @@ describe("Auxiliary Lambda handlers", () => {
     expect(res.key).toBe("backups/skilling-2026-11-19.json.gz");
     expect(res.topics).toBe(1);
     expect(uploaded).toHaveLength(1);
-    expect(uploaded[0].Bucket).toBe("skilling-backup-test");
-    expect(uploaded[0].ContentType).toBe("application/gzip");
-    expect(uploaded[0].ServerSideEncryption).toBe("AES256");
+    const uploadedObj = uploaded[0];
+    if (!uploadedObj) throw new Error("Expected uploaded backup object");
+    expect(uploadedObj.Bucket).toBe("skilling-backup-test");
+    expect(uploadedObj.ContentType).toBe("application/gzip");
+    expect(uploadedObj.ServerSideEncryption).toBe("AES256");
 
-    const parsed = parseSnapshotBuffer(uploaded[0].Body!);
+    const parsed = parseSnapshotBuffer(uploadedObj.Body!);
     expect(parsed.topics).toHaveLength(1);
-    expect(parsed.topics[0].slug).toBe("dsql-internals");
+    expect(parsed.topics[0]?.slug).toBe("dsql-internals");
     expect(parsed.appSettings.some((s) => s.key === "theme_slug")).toBe(true);
     expect(parsed.appSettings.some((s) => s.key.startsWith("api_key_"))).toBe(
       false

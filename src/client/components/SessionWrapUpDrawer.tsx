@@ -110,14 +110,15 @@ export function SessionWrapUpDrawer({
   const selectedCount = selectedDrafts.length;
 
   function handleAddManualCard() {
-    if (subskills.length === 0) return;
+    const firstSubskill = subskills[0];
+    if (!firstSubskill) return;
     const key = `manual-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setDrafts((prev) => [
       {
         key,
         selected: true,
         editing: true,
-        subskillId: subskills[0].id,
+        subskillId: firstSubskill.id,
         cardType: "concept",
         front: "",
         back: "",

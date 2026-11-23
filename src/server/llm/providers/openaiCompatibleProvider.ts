@@ -82,7 +82,7 @@ export const openaiCompatibleProvider: ProviderAdapter = {
   async generateJson<T>(
     config: ResolvedLLMConfig,
     request: ProviderPromptRequest,
-    schema: z.ZodType<T>
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>
   ): Promise<T> {
     const client = buildClient(config);
     const response = await client.chat.completions.create(

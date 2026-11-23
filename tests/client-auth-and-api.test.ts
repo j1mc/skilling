@@ -63,6 +63,7 @@ function createMockCookieDocument(): {
     set cookie(assignment: string) {
       const parts = assignment.split(";").map((p) => p.trim());
       const [nameVal, ...attributes] = parts;
+      if (!nameVal) return;
       const eqIdx = nameVal.indexOf("=");
       if (eqIdx <= 0) return;
       const name = nameVal.slice(0, eqIdx).trim();
@@ -118,6 +119,8 @@ describe("Host-scoped CookieStorage", () => {
     storage.setItem("small_key", "hello-world");
     expect(storage.getItem("small_key")).toBe("hello-world");
     const smallWrite = mockDoc.writes[0];
+    expect(smallWrite).toBeDefined();
+    if (!smallWrite) throw new Error("Expected smallWrite cookie entry");
     expect(smallWrite.attributes).toContain("Path=/");
     expect(smallWrite.attributes).toContain("SameSite=Strict");
     expect(smallWrite.attributes).toContain("Secure");

@@ -360,6 +360,7 @@ describe("SqliteDataStore & portable .json.gz snapshot roundtrip", () => {
       const [sub] = await source.upsertSubskills(topic.id, [
         { sortOrder: 1, title: "OCC Retries", level: 4 },
       ]);
+      if (!sub) throw new Error("Expected subskill to be created");
       const session = await source.createSession(topic.id, sub.id);
       await source.appendMessage({
         sessionId: session.id,

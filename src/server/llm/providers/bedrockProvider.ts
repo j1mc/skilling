@@ -197,7 +197,7 @@ function toBedrockMessages(
   }
 
   // Bedrock Converse requires the first message to be from the user.
-  while (normalized.length > 0 && normalized[0].role !== "user") {
+  while (normalized[0] && normalized[0].role !== "user") {
     normalized.shift();
   }
 
@@ -635,7 +635,7 @@ export const bedrockProvider: ProviderAdapter = {
   async generateJson<T>(
     config: ResolvedLLMConfig,
     request: ProviderPromptRequest,
-    schema: z.ZodType<T>
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>
   ): Promise<T> {
     const client = getBedrockClient();
     const modelId = resolveBedrockModelId(

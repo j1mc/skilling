@@ -125,8 +125,10 @@ describe("Skilling CDK stacks & CloudFront SPA rewrite", () => {
       "SkillingSpaBucket",
       "SkillingBackupBucket",
     ]) {
-      expect(statefulJson.Resources[retainedId].DeletionPolicy).toBe("Retain");
-      expect(statefulJson.Resources[retainedId].UpdateReplacePolicy).toBe("Retain");
+      const resource = statefulJson.Resources[retainedId];
+      expect(resource).toBeDefined();
+      expect(resource?.DeletionPolicy).toBe("Retain");
+      expect(resource?.UpdateReplacePolicy).toBe("Retain");
     }
 
     statefulTemplate.hasResourceProperties("AWS::DSQL::Cluster", {
@@ -164,7 +166,11 @@ describe("Skilling CDK stacks & CloudFront SPA rewrite", () => {
       UseCognitoProvidedValues: true,
     });
 
-    const clientProps = statefulJson.Resources.SkillingUserPoolClient.Properties as {
+    const userPoolClientRes = statefulJson.Resources.SkillingUserPoolClient;
+    if (!userPoolClientRes) {
+      throw new Error("Expected SkillingUserPoolClient resource");
+    }
+    const clientProps = userPoolClientRes.Properties as {
       ExplicitAuthFlows?: string[];
       RefreshTokenRotation?: { Feature?: string; RetryGracePeriodSeconds?: number };
       AllowedOAuthFlows?: string[];
@@ -208,7 +214,11 @@ describe("Skilling CDK stacks & CloudFront SPA rewrite", () => {
       "aws:SecureTransport"
     );
 
-    const backupBucketProps = statefulJson.Resources.SkillingBackupBucket.Properties as {
+    const backupBucketRes = statefulJson.Resources.SkillingBackupBucket;
+    if (!backupBucketRes) {
+      throw new Error("Expected SkillingBackupBucket resource");
+    }
+    const backupBucketProps = backupBucketRes.Properties as {
       LifecycleConfiguration?: {
         Rules?: Array<{ Prefix?: string; ExpirationInDays?: number }>;
       };

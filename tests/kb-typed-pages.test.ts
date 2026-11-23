@@ -253,6 +253,9 @@ describe("Shared KB preservation & non-fatal post-session planning", () => {
       const [subB] = await store.upsertSubskills(topicB.id, [
         { sortOrder: 1, title: "Pod CNI Routing", level: 2 },
       ]);
+      if (!subA || !subB) {
+        throw new Error("Expected subskills to be created");
+      }
 
       const scopedConcept = await store.upsertKbEntry({
         topicId: topicA.id,

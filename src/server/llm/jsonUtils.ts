@@ -153,7 +153,10 @@ export function extractJsonString(raw: string): string {
   return firstObj > 0 ? candidate.slice(firstObj) : candidate;
 }
 
-export function parseAndValidateJson<T>(raw: string, schema: z.ZodType<T>): T {
+export function parseAndValidateJson<T>(
+  raw: string,
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>
+): T {
   const jsonText = extractJsonString(raw);
   let parsed: unknown;
   try {

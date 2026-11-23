@@ -2342,14 +2342,15 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
     async upsertKbSuggestions(
       inputs: UpsertKbSuggestionInput[]
     ): Promise<KbSuggestionRecord[]> {
-      if (inputs.length === 0) return [];
+      const first = inputs[0];
+      if (!first) return [];
       const now = new Date().toISOString();
       return runTx(async (client) => {
         const existingRes = await client.query<
           Parameters<typeof mapDsqlKbSuggestionRow>[0]
         >(
           "SELECT * FROM kb_suggestions WHERE topic_id = $1 AND status = 'pending'",
-          [inputs[0].topicId]
+          [first.topicId]
         );
         const existingPending = [...existingRes.rows];
         const created: KbSuggestionRecord[] = [];

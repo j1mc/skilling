@@ -104,7 +104,14 @@ export function resolveThemeDefinition(
   if (slug && registered[slug]) {
     return registered[slug];
   }
-  return registered[defaultThemeSlug] ?? registered.neutral;
+  const fallback =
+    registered[defaultThemeSlug] ??
+    registered.neutral ??
+    Object.values(registered)[0];
+  if (!fallback) {
+    throw new Error("No Astryx themes registered.");
+  }
+  return fallback;
 }
 
 /** Force dark mode for dark-only themes while preserving user choice otherwise. */

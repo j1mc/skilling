@@ -233,11 +233,28 @@ export type KbEntryBody =
   | KbReferenceBody
   | KbGlossaryBody;
 
+export interface KbBodyByType {
+  task: KbTaskBody;
+  concept: KbConceptBody;
+  reference: KbReferenceBody;
+  glossary: KbGlossaryBody;
+}
+
+export type KbTypedBody =
+  | { entryType: "task"; body: KbTaskBody }
+  | { entryType: "concept"; body: KbConceptBody }
+  | { entryType: "reference"; body: KbReferenceBody }
+  | { entryType: "glossary"; body: KbGlossaryBody };
+
+export function parseKbEntryBody<T extends KbEntryType>(
+  entryType: T,
+  raw: unknown
+): KbBodyByType[T];
 export function parseKbEntryBody(
   entryType: KbEntryType,
   raw: unknown
 ): KbEntryBody {
-  const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+  const data: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
   switch (entryType) {
     case "task":
       return KbTaskBodySchema.parse(data);
@@ -247,6 +264,25 @@ export function parseKbEntryBody(
       return KbReferenceBodySchema.parse(data);
     case "glossary":
       return KbGlossaryBodySchema.parse(data);
+  }
+}
+
+export function parseTypedKbEntryBody(
+  entryType: KbEntryType,
+  raw: unknown
+): KbTypedBody {
+  switch (entryType) {
+    case "task":
+      return { entryType: "task", body: parseKbEntryBody("task", raw) };
+    case "concept":
+      return { entryType: "concept", body: parseKbEntryBody("concept", raw) };
+    case "reference":
+      return {
+        entryType: "reference",
+        body: parseKbEntryBody("reference", raw),
+      };
+    case "glossary":
+      return { entryType: "glossary", body: parseKbEntryBody("glossary", raw) };
   }
 }
 
@@ -270,83 +306,93 @@ function collectOutputText(
   }
 }
 
-export function flattenKbEntrySearchText(params: {
-  entryType: KbEntryType;
+export type FlattenKbEntrySearchTextInput = {
   title: string;
   shortDescription: string;
   appliesTo: string[];
-  body: KbEntryBody;
-}): string {
+} & KbTypedBody;
+
+export function flattenKbEntrySearchText(
+  params: FlattenKbEntrySearchTextInput
+): string {
   const parts: string[] = [
     params.title,
     params.shortDescription,
     ...params.appliesTo,
   ];
-  const { body } = params;
 
-  if (params.entryType === "task") {
-    const b = body as KbTaskBody;
-    parts.push(b.scenario, b.doneWhen, ...b.prerequisites, b.whyItWorked);
-    b.callouts.forEach((c) => collectCalloutText(c, parts));
-    for (const s of b.steps) {
-      parts.push(s.title, s.instruction);
-      if (s.command) parts.push(s.command);
-      collectOutputText(s.expectedOutput, parts);
-      collectCalloutText(s.callout, parts);
-      for (const br of s.branches) {
-        parts.push(br.ifYouSee, br.action);
+  switch (params.entryType) {
+    case "task": {
+      const b = params.body;
+      parts.push(b.scenario, b.doneWhen, ...b.prerequisites, b.whyItWorked);
+      b.callouts.forEach((c) => collectCalloutText(c, parts));
+      for (const s of b.steps) {
+        parts.push(s.title, s.instruction);
+        if (s.command) parts.push(s.command);
+        collectOutputText(s.expectedOutput, parts);
+        collectCalloutText(s.callout, parts);
+        for (const br of s.branches) {
+          parts.push(br.ifYouSee, br.action);
+        }
       }
+      parts.push(b.verify.description);
+      if (b.verify.command) parts.push(b.verify.command);
+      collectOutputText(b.verify.expectedOutput, parts);
+      for (const v of b.variations) {
+        parts.push(v.symptom, v.causeAndFix);
+      }
+      break;
     }
-    parts.push(b.verify.description);
-    if (b.verify.command) parts.push(b.verify.command);
-    collectOutputText(b.verify.expectedOutput, parts);
-    for (const v of b.variations) {
-      parts.push(v.symptom, v.causeAndFix);
+    case "concept": {
+      const b = params.body;
+      parts.push(b.oneSentence, b.mentalModel, b.howItWorksMarkdown, b.whyItMatters);
+      if (b.interviewAngle) parts.push(b.interviewAngle);
+      b.callouts.forEach((c) => collectCalloutText(c, parts));
+      for (const f of b.flowSteps) {
+        parts.push(f.stage, f.detail);
+        if (f.branch) parts.push(f.branch);
+      }
+      for (const m of b.misconceptions) {
+        parts.push(m.wrongBelief, m.reality);
+      }
+      for (const q of b.checkYourself) {
+        parts.push(q.question, q.answer);
+      }
+      break;
     }
-  } else if (params.entryType === "concept") {
-    const b = body as KbConceptBody;
-    parts.push(b.oneSentence, b.mentalModel, b.howItWorksMarkdown, b.whyItMatters);
-    if (b.interviewAngle) parts.push(b.interviewAngle);
-    b.callouts.forEach((c) => collectCalloutText(c, parts));
-    for (const f of b.flowSteps) {
-      parts.push(f.stage, f.detail);
-      if (f.branch) parts.push(f.branch);
+    case "reference": {
+      const b = params.body;
+      parts.push(b.name, b.summaryLine, b.description);
+      if (b.manualSection) parts.push(b.manualSection);
+      if (b.synopsis) parts.push(b.synopsis);
+      if (b.configPath) parts.push(b.configPath);
+      if (b.reloadCommand) parts.push(b.reloadCommand);
+      if (b.verifyCommand) parts.push(b.verifyCommand);
+      for (const opt of b.options) {
+        parts.push(opt.option, opt.meaning);
+        if (opt.example) parts.push(opt.example);
+      }
+      for (const r of b.lookupRows) {
+        parts.push(r.key, r.value);
+        if (r.notes) parts.push(r.notes);
+      }
+      for (const ex of b.examples) {
+        parts.push(ex.description, ex.command);
+        collectOutputText(ex.output, parts);
+      }
+      for (const f of b.outputFields) parts.push(f.field, f.meaning);
+      for (const es of b.exitStatus) parts.push(es.code, es.meaning);
+      for (const fl of b.files) parts.push(fl.path, fl.purpose);
+      b.gotchas.forEach((c) => collectCalloutText(c, parts));
+      break;
     }
-    for (const m of b.misconceptions) {
-      parts.push(m.wrongBelief, m.reality);
+    case "glossary": {
+      const b = params.body;
+      parts.push(b.term, ...b.aliases, b.definition);
+      if (b.inContextExample) parts.push(b.inContextExample);
+      if (b.distinctionNote) parts.push(b.distinctionNote);
+      break;
     }
-    for (const q of b.checkYourself) {
-      parts.push(q.question, q.answer);
-    }
-  } else if (params.entryType === "reference") {
-    const b = body as KbReferenceBody;
-    parts.push(b.name, b.summaryLine, b.description);
-    if (b.manualSection) parts.push(b.manualSection);
-    if (b.synopsis) parts.push(b.synopsis);
-    if (b.configPath) parts.push(b.configPath);
-    if (b.reloadCommand) parts.push(b.reloadCommand);
-    if (b.verifyCommand) parts.push(b.verifyCommand);
-    for (const opt of b.options) {
-      parts.push(opt.option, opt.meaning);
-      if (opt.example) parts.push(opt.example);
-    }
-    for (const r of b.lookupRows) {
-      parts.push(r.key, r.value);
-      if (r.notes) parts.push(r.notes);
-    }
-    for (const ex of b.examples) {
-      parts.push(ex.description, ex.command);
-      collectOutputText(ex.output, parts);
-    }
-    for (const f of b.outputFields) parts.push(f.field, f.meaning);
-    for (const es of b.exitStatus) parts.push(es.code, es.meaning);
-    for (const fl of b.files) parts.push(fl.path, fl.purpose);
-    b.gotchas.forEach((c) => collectCalloutText(c, parts));
-  } else if (params.entryType === "glossary") {
-    const b = body as KbGlossaryBody;
-    parts.push(b.term, ...b.aliases, b.definition);
-    if (b.inContextExample) parts.push(b.inContextExample);
-    if (b.distinctionNote) parts.push(b.distinctionNote);
   }
 
   return parts

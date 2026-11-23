@@ -1163,6 +1163,7 @@ describe("API auth, rate limits, 64KB body cap, SSE heartbeats & Lambda bridge",
     expect(result.errors).toEqual([]);
     const bundled = result.outputFiles[0];
     expect(bundled).toBeDefined();
+    if (!bundled) throw new Error("Expected bundled Lambda output file");
     expect(bundled.text).not.toContain("@astryxdesign");
     expect(bundled.text).not.toContain("from\"better-sqlite3\"");
     const gzippedBytes = gzipSync(bundled.contents).byteLength;
@@ -1389,10 +1390,10 @@ describe("Provider model catalog discovery & /api/settings/models", () => {
         "anthropic/claude-sonnet-4.6",
         "deepseek/deepseek-r1:free",
       ]);
-      expect(openrouterJson.models[0].description).toContain("200k ctx");
-      expect(openrouterJson.models[0].description).toContain("$3/$15 per 1M");
-      expect(openrouterJson.models[1].isFree).toBe(true);
-      expect(openrouterJson.models[1].label).toContain("(Free)");
+      expect(openrouterJson.models[0]?.description).toContain("200k ctx");
+      expect(openrouterJson.models[0]?.description).toContain("$3/$15 per 1M");
+      expect(openrouterJson.models[1]?.isFree).toBe(true);
+      expect(openrouterJson.models[1]?.label).toContain("(Free)");
 
       // Cached hit avoids second upstream call; refresh=1 bypasses cache
       await fetch(`${baseUrl}/api/settings/models?provider=openrouter`);

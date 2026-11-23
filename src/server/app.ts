@@ -20,9 +20,24 @@ import {
   UpdateCardInputSchema,
   UpdateSettingsInputSchema,
   UpdateTopicInputSchema,
+  type CloseSessionResult,
   type CohortSummary,
   type FlashcardDto,
+  type KbCatalogResponse,
+  type KbEntryPageResponse,
+  type KbGlossaryItemDto,
+  type KbSuggestionDto,
+  type KbTopicHubResponse,
+  type LearnIntakeResult,
+  type ProviderModelsResponse,
+  type PublicSettings,
   type RetentionPreset,
+  type ReviewCardResult,
+  type SessionDto,
+  type TestLLMResult,
+  type TopicDetail,
+  type TopicSummary,
+  type WorkspaceOverview,
 } from "../shared/contracts.js";
 import {
   authenticateRequest,
@@ -57,6 +72,7 @@ import {
   buildKbCatalogResponse,
   buildKbEntryPageResponse,
   buildKbTopicHubResponse,
+  dismissKbSuggestionById,
   generateKbEntryFromInput,
   isSubskillSynthesizableNow,
   listKbGlossaryItems,
@@ -201,7 +217,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
     const pathname = url.pathname;
     let statusCode = 200;
 
-    const respondJson = (status: number, payload: unknown) => {
+    const respondJson = <T>(status: number, payload: T) => {
       statusCode = status;
       sendJson(res, status, payload);
     };
@@ -217,7 +233,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
           assertOriginVerifyHeader(req.headers, env);
           const isDeep = url.searchParams.get("deep") === "1";
           if (!isDeep) {
-            respondJson(200, {
+            respondJson<{ ok: boolean; db: string; timestamp: string }>(200, {
               ok: true,
               db: "ok",
               timestamp: new Date().toISOString(),
@@ -232,7 +248,12 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
           );
           rateLimiter.consume(principal.principalId, "crud");
           await store.ping();
-          respondJson(200, {
+          respondJson<{
+            ok: boolean;
+            db: string;
+            deep: boolean;
+            timestamp: string;
+          }>(200, {
             ok: true,
             db: "ok",
             deep: true,
@@ -249,7 +270,12 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
           );
           rateLimiter.consume(principal.principalId, "crud");
           await store.ping();
-          respondJson(200, {
+          respondJson<{
+            ok: boolean;
+            db: string;
+            deep: boolean;
+            timestamp: string;
+          }>(200, {
             ok: true,
             db: "ok",
             deep: true,
@@ -289,7 +315,10 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               : DEFAULT_JSON_MAX_BYTES;
 
           if (pathname === "/api/overview" && method === "GET") {
-            respondJson(200, await getWorkspaceOverviewAsync(store, env));
+            respondJson<WorkspaceOverview>(
+              200,
+              await getWorkspaceOverviewAsync(store, env)
+            );
             return;
           }
 
@@ -301,12 +330,14 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               llmService,
               input,
             });
-            respondJson(200, result);
+            respondJson<LearnIntakeResult>(200, result);
             return;
           }
 
           if (pathname === "/api/topics" && method === "GET") {
-            respondJson(200, { topics: await store.listTopics() });
+            respondJson<{ topics: TopicSummary[] }>(200, {
+              topics: await store.listTopics(),
+            });
             return;
           }
 
@@ -314,12 +345,12 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
             const body = await readJsonBody(req, maxBodyBytes);
             const input = CreateTopicInputSchema.parse(body);
             const topic = await store.createTopic(input);
-            respondJson(201, { topic });
+            respondJson<{ topic: TopicSummary }>(201, { topic });
             return;
           }
 
           const topicItemMatch = /^\/api\/topics\/([^/]+)$/.exec(pathname);
-          if (topicItemMatch) {
+          if (topicItemMatch?.[1]) {
             const topicId = decodeURIComponent(topicItemMatch[1]);
             if (method === "GET") {
               const detail = await buildTopicDetail(store, topicId);
@@ -327,7 +358,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
                 respondError(404, "NOT_FOUND", `Topic ${topicId} not found`);
                 return;
               }
-              respondJson(200, detail);
+              respondJson<TopicDetail>(200, detail);
               return;
             }
             if (method === "PATCH") {
@@ -339,7 +370,11 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
                 return;
               }
               const detail = await buildTopicDetail(store, topicId);
-              respondJson(200, detail ?? { topic: updated });
+              if (!detail) {
+                respondError(404, "NOT_FOUND", `Topic ${topicId} not found`);
+                return;
+              }
+              respondJson<TopicDetail>(200, detail);
               return;
             }
             if (method === "DELETE") {
@@ -348,7 +383,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
                 respondError(404, "NOT_FOUND", `Topic ${topicId} not found`);
                 return;
               }
-              respondJson(200, { deleted: true });
+              respondJson<{ deleted: boolean }>(200, { deleted: true });
               return;
             }
           }
@@ -356,7 +391,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
           const createSessionMatch = /^\/api\/topics\/([^/]+)\/sessions$/.exec(
             pathname
           );
-          if (createSessionMatch && method === "POST") {
+          if (createSessionMatch?.[1] && method === "POST") {
             const topicId = decodeURIComponent(createSessionMatch[1]);
             const topic = await store.getTopicRecordById(topicId);
             if (!topic) {
@@ -380,14 +415,14 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
                 currentSubskillId: focusSubskillId,
               });
             }
-            respondJson(201, { session });
+            respondJson<{ session: SessionDto }>(201, { session });
             return;
           }
 
           const sessionMsgMatch = /^\/api\/sessions\/([^/]+)\/messages$/.exec(
             pathname
           );
-          if (sessionMsgMatch && method === "POST") {
+          if (sessionMsgMatch?.[1] && method === "POST") {
             const sessionId = decodeURIComponent(sessionMsgMatch[1]);
             const body = await readJsonBody(req, maxBodyBytes);
             const input = SendMessageInputSchema.parse(body);
@@ -610,7 +645,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
           const sessionCloseMatch = /^\/api\/sessions\/([^/]+)\/close$/.exec(
             pathname
           );
-          if (sessionCloseMatch && method === "POST") {
+          if (sessionCloseMatch?.[1] && method === "POST") {
             const sessionId = decodeURIComponent(sessionCloseMatch[1]);
             const body = await readJsonBody(req, maxBodyBytes);
             const input = CloseSessionInputSchema.parse(body);
@@ -661,13 +696,14 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
             ).length;
 
             // Early-exit guard (SPEC 2.8): <2 user turns OR zero subskills -> pause cleanly without filler cards
-            if (userTurns.length < 2 || subskills.length === 0) {
+            const firstSubskill = subskills[0];
+            if (userTurns.length < 2 || !firstSubskill) {
               const updatedSession =
                 (await store.updateSession(sessionId, {
                   status: "paused",
                   lastExtractedMessageId: latestMsgId,
                 })) ?? session;
-              respondJson(200, {
+              respondJson<CloseSessionResult>(200, {
                 session: updatedSession,
                 draftCards: [],
                 committedCards: [],
@@ -719,7 +755,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               topic.currentSubskillId &&
               validSubskillIds.has(topic.currentSubskillId)
                 ? topic.currentSubskillId
-                : subskills[0].id;
+                : firstSubskill.id;
 
             const shouldAutoCommit =
               input.autoCommit ?? settings.autoCommitCards;
@@ -757,7 +793,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
                 .filter((c) => committedIds.has(c.id))
                 .map((c) => toFlashcardDto(c, settings.retentionPreset));
 
-              respondJson(200, {
+              respondJson<CloseSessionResult>(200, {
                 session: updatedSession,
                 draftCards: [],
                 committedCards,
@@ -804,7 +840,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               .filter((c) => draftIds.has(c.id))
               .map((c) => toFlashcardDto(c, settings.retentionPreset));
 
-            respondJson(200, {
+            respondJson<CloseSessionResult>(200, {
               session: updatedSession,
               draftCards,
               committedCards: [],
@@ -822,7 +858,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
 
           const sessionCommitMatch =
             /^\/api\/sessions\/([^/]+)\/cards\/commit$/.exec(pathname);
-          if (sessionCommitMatch && method === "POST") {
+          if (sessionCommitMatch?.[1] && method === "POST") {
             const sessionId = decodeURIComponent(sessionCommitMatch[1]);
             const body = await readJsonBody(req, maxBodyBytes);
             const input = CommitSessionCardsInputSchema.parse(body);
@@ -869,10 +905,13 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               .filter((c) => committedSet.has(c.id))
               .map((c) => toFlashcardDto(c, settings.retentionPreset));
 
-            respondJson(200, {
-              session: updatedSession,
-              committedCards,
-            });
+            respondJson<{ session: SessionDto; committedCards: FlashcardDto[] }>(
+              200,
+              {
+                session: updatedSession,
+                committedCards,
+              }
+            );
             return;
           }
 
@@ -900,7 +939,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               fsrsState,
               query,
             });
-            respondJson(200, {
+            respondJson<{ cards: FlashcardDto[] }>(200, {
               cards: cards.map((c) =>
                 toFlashcardDto(c, settings.retentionPreset)
               ),
@@ -949,6 +988,14 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
                 status: input.status ?? "active",
               },
             ]);
+            if (!created) {
+              respondError(
+                500,
+                "CARD_CREATE_FAILED",
+                "Failed to create flashcard."
+              );
+              return;
+            }
             if (
               (input.status ?? "active") === "active" &&
               subskill.kbStatus === "migrated"
@@ -957,10 +1004,16 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
             }
 
             const full = await store.getFlashcardById(created.id);
-            respondJson(201, {
-              card: full
-                ? toFlashcardDto(full, settings.retentionPreset)
-                : created,
+            if (!full) {
+              respondError(
+                500,
+                "CARD_LOAD_FAILED",
+                `Created flashcard ${created.id} could not be loaded.`
+              );
+              return;
+            }
+            respondJson<{ card: FlashcardDto }>(201, {
+              card: toFlashcardDto(full, settings.retentionPreset),
             });
             return;
           }
@@ -993,7 +1046,10 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               bySubskill.set(c.subskillId, list);
             }
 
-            respondJson(200, {
+            respondJson<{
+              cards: FlashcardDto[];
+              retentionPreset: RetentionPreset;
+            }>(200, {
               cards: dueCards.map((c) =>
                 toFlashcardDto(
                   c,
@@ -1009,7 +1065,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
           const cardReviewMatch = /^\/api\/cards\/([^/]+)\/review$/.exec(
             pathname
           );
-          if (cardReviewMatch && method === "POST") {
+          if (cardReviewMatch?.[1] && method === "POST") {
             const cardId = decodeURIComponent(cardReviewMatch[1]);
             const body = await readJsonBody(req, maxBodyBytes);
             const input = ReviewCardInputSchema.parse(body);
@@ -1086,7 +1142,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
             const cohort =
               cohortList.find((c) => c.subskillId === card.subskillId) ?? null;
 
-            respondJson(200, {
+            respondJson<ReviewCardResult>(200, {
               card: updatedCard
                 ? toFlashcardDto(updatedCard, settings.retentionPreset)
                 : toFlashcardDto(card, settings.retentionPreset),
@@ -1097,7 +1153,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
           }
 
           const cardItemMatch = /^\/api\/cards\/([^/]+)$/.exec(pathname);
-          if (cardItemMatch) {
+          if (cardItemMatch?.[1]) {
             const cardId = decodeURIComponent(cardItemMatch[1]);
             if (method === "PATCH") {
               const body = await readJsonBody(req, maxBodyBytes);
@@ -1111,10 +1167,12 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
                 store.getFlashcardById(cardId),
                 getPublicSettingsAsync(store, env),
               ]);
-              respondJson(200, {
-                card: full
-                  ? toFlashcardDto(full, settings.retentionPreset)
-                  : updated,
+              if (!full) {
+                respondError(404, "NOT_FOUND", `Flashcard ${cardId} not found`);
+                return;
+              }
+              respondJson<{ card: FlashcardDto }>(200, {
+                card: toFlashcardDto(full, settings.retentionPreset),
               });
               return;
             }
@@ -1124,7 +1182,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
                 respondError(404, "NOT_FOUND", `Flashcard ${cardId} not found`);
                 return;
               }
-              respondJson(200, { deleted: true });
+              respondJson<{ deleted: boolean }>(200, { deleted: true });
               return;
             }
           }
@@ -1135,7 +1193,10 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               store.listCohortMetrics(topicId),
               getPublicSettingsAsync(store, env),
             ]);
-            respondJson(200, {
+            respondJson<{
+              cohorts: CohortSummary[];
+              retentionPreset: RetentionPreset;
+            }>(200, {
               cohorts: toCohortSummaryList(metrics, settings.retentionPreset),
               retentionPreset: settings.retentionPreset,
             });
@@ -1147,7 +1208,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
             const type = rawType ? KbEntryTypeSchema.parse(rawType) : undefined;
             const topicId = url.searchParams.get("topicId")?.trim() || undefined;
             const q = url.searchParams.get("q")?.trim() ?? "";
-            respondJson(
+            respondJson<KbCatalogResponse>(
               200,
               await buildKbCatalogResponse(store, { type, topicId, q })
             );
@@ -1155,30 +1216,41 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
           }
 
           if (pathname === "/api/kb/glossary" && method === "GET") {
-            respondJson(200, { items: await listKbGlossaryItems(store) });
+            respondJson<{ items: KbGlossaryItemDto[] }>(200, {
+              items: await listKbGlossaryItems(store),
+            });
             return;
           }
 
           const kbTopicHubMatch = /^\/api\/kb\/topics\/([^/]+)$/.exec(pathname);
-          if (kbTopicHubMatch && method === "GET") {
+          if (kbTopicHubMatch?.[1] && method === "GET") {
             const topicSlug = decodeURIComponent(kbTopicHubMatch[1]);
-            respondJson(200, await buildKbTopicHubResponse(store, topicSlug));
+            respondJson<KbTopicHubResponse>(
+              200,
+              await buildKbTopicHubResponse(store, topicSlug)
+            );
             return;
           }
 
           const kbEntrySlugMatch = /^\/api\/kb\/entries\/([^/]+)$/.exec(
             pathname
           );
-          if (kbEntrySlugMatch && method === "GET") {
+          if (kbEntrySlugMatch?.[1] && method === "GET") {
             const entrySlug = decodeURIComponent(kbEntrySlugMatch[1]);
-            respondJson(200, await buildKbEntryPageResponse(store, entrySlug));
+            respondJson<KbEntryPageResponse>(
+              200,
+              await buildKbEntryPageResponse(store, entrySlug)
+            );
             return;
           }
 
           if (pathname === "/api/kb/plan" && method === "POST") {
             const body = await readJsonBody(req, maxBodyBytes);
             const input = PlanKbInputSchema.parse(body);
-            respondJson(
+            respondJson<{
+              suggestions: KbSuggestionDto[];
+              createdCount: number;
+            }>(
               200,
               await planKbGapsForTopic({
                 store,
@@ -1192,7 +1264,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
 
           if (pathname === "/api/kb/generate" && method === "POST") {
             const body = await readJsonBody(req, maxBodyBytes);
-            respondJson(
+            respondJson<KbEntryPageResponse>(
               200,
               await generateKbEntryFromInput({
                 store,
@@ -1205,14 +1277,11 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
 
           const kbSuggestionDismissMatch =
             /^\/api\/kb\/suggestions\/([^/]+)\/dismiss$/.exec(pathname);
-          if (kbSuggestionDismissMatch && method === "POST") {
+          if (kbSuggestionDismissMatch?.[1] && method === "POST") {
             const suggestionId = decodeURIComponent(
               kbSuggestionDismissMatch[1]
             );
-            const updated = await store.updateKbSuggestionStatus(
-              suggestionId,
-              "dismissed"
-            );
+            const updated = await dismissKbSuggestionById(store, suggestionId);
             if (!updated) {
               respondError(
                 404,
@@ -1221,26 +1290,31 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               );
               return;
             }
-            respondJson(200, { suggestion: updated });
+            respondJson<{ suggestion: KbSuggestionDto }>(200, {
+              suggestion: updated,
+            });
             return;
           }
 
           const kbEntryIdMatch = /^\/api\/kb\/entries\/([^/]+)$/.exec(
             pathname
           );
-          if (kbEntryIdMatch && method === "DELETE") {
+          if (kbEntryIdMatch?.[1] && method === "DELETE") {
             const entryId = decodeURIComponent(kbEntryIdMatch[1]);
             const deleted = await store.deleteKbEntry(entryId);
             if (!deleted) {
               respondError(404, "NOT_FOUND", `KB entry ${entryId} not found`);
               return;
             }
-            respondJson(200, { deleted: true });
+            respondJson<{ deleted: boolean }>(200, { deleted: true });
             return;
           }
 
           if (pathname === "/api/settings" && method === "GET") {
-            respondJson(200, await getPublicSettingsAsync(store, env));
+            respondJson<PublicSettings>(
+              200,
+              await getPublicSettingsAsync(store, env)
+            );
             return;
           }
 
@@ -1248,7 +1322,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
             const body = await readJsonBody(req, maxBodyBytes);
             const input = UpdateSettingsInputSchema.parse(body);
             const updated = await updateSettingsAsync(store, input, env);
-            respondJson(200, updated);
+            respondJson<PublicSettings>(200, updated);
             return;
           }
 
@@ -1268,7 +1342,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               },
               "socratic"
             );
-            respondJson(
+            respondJson<ProviderModelsResponse>(
               200,
               await listProviderModels(runtimeConfig, { env, refresh })
             );
@@ -1285,7 +1359,7 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               "ping"
             );
             const result = await llmService.testConnection(runtimeConfig);
-            respondJson(200, result);
+            respondJson<TestLLMResult>(200, result);
             return;
           }
 
