@@ -29,6 +29,11 @@ import {
   RectangleStackIcon,
 } from "@heroicons/react/24/outline";
 import { createTopic } from "../api/client.js";
+import {
+  DeleteTopicDialog,
+  TopicActionsMenu,
+  type DeleteTopicTarget,
+} from "../components/DeleteTopicDialog.js";
 import { useWorkspace } from "../state/WorkspaceContext.js";
 
 const PHASE_LABELS: Record<string, string> = {
@@ -45,6 +50,9 @@ export function DashboardPage() {
   const toast = useToast();
   const [newTopicTitle, setNewTopicTitle] = useState("");
   const [isCreating, setIsCreating] = useState(false);
+  const [topicToDelete, setTopicToDelete] = useState<DeleteTopicTarget | null>(
+    null
+  );
 
   async function handleQuickCreateTopic() {
     const trimmed = newTopicTitle.trim();
@@ -82,7 +90,8 @@ export function DashboardPage() {
     totalSubskills > 0 ? Math.round((masteredSubskills / totalSubskills) * 100) : 0;
 
   return (
-    <Layout
+    <>
+      <Layout
       height="fill"
       contentWidth={1200}
       header={
@@ -285,7 +294,21 @@ export function DashboardPage() {
                           />
                         }
                         endContent={
-                          <Timestamp value={topic.updatedAt} format="relative" />
+                          <HStack gap={2} vAlign="center">
+                            <Timestamp value={topic.updatedAt} format="relative" />
+                            <TopicActionsMenu
+                              topicSlug={topic.slug}
+                              menuLabel={`Topic actions for ${topic.title}`}
+                              onDeleteClick={() =>
+                                setTopicToDelete({
+                                  id: topic.id,
+                                  slug: topic.slug,
+                                  title: topic.title,
+                                  ownedKbEntryCount: topic.ownedKbEntryCount,
+                                })
+                              }
+                            />
+                          </HStack>
                         }
                       />
                     ))}
@@ -297,5 +320,16 @@ export function DashboardPage() {
         </LayoutContent>
       }
     />
+
+      <DeleteTopicDialog
+        topic={topicToDelete}
+        onOpenChange={(open) => {
+          if (!open) setTopicToDelete(null);
+        }}
+        onDeleted={async () => {
+          await refreshAll();
+        }}
+      />
+    </>
   );
 }

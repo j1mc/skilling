@@ -43,6 +43,7 @@ export async function buildTopicDetail(
     activeSession,
     messages,
     kbEntryCount: kbEntries.length,
+    ownedKbEntryCount: kbEntries.filter((e) => e.topicId === topicId).length,
     pendingKbSuggestionCount: kbSuggestions.length,
   };
 }

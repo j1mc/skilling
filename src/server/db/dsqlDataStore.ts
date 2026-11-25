@@ -35,6 +35,7 @@ import type {
   CommitSessionCardInput,
   CreateFlashcardInput,
   DataStore,
+  DeleteTopicOptions,
   FlashcardRecord,
   FlashcardWithContextRecord,
   KbEntryLinkRecord,
@@ -212,6 +213,7 @@ interface RawTopicSummaryRow {
   mastered_subskill_count: number;
   migrated_subskill_count: number;
   due_card_count: number;
+  owned_kb_entry_count: number;
   updated_at: string;
 }
 
@@ -227,6 +229,7 @@ function mapTopicSummary(row: RawTopicSummaryRow): TopicSummary {
     masteredSubskillCount: Number(row.mastered_subskill_count ?? 0),
     migratedSubskillCount: Number(row.migrated_subskill_count ?? 0),
     dueCardCount: Number(row.due_card_count ?? 0),
+    ownedKbEntryCount: Number(row.owned_kb_entry_count ?? 0),
     updatedAt: row.updated_at,
   };
 }
@@ -382,7 +385,12 @@ const TOPIC_SUMMARY_SELECT = `
       SELECT COUNT(*)::int
       FROM flashcards f
       WHERE f.topic_id = t.id AND f.status = 'active' AND f.due_at <= $1
-    ) AS due_card_count
+    ) AS due_card_count,
+    (
+      SELECT COUNT(*)::int
+      FROM kb_entries e
+      WHERE e.topic_id = t.id
+    ) AS owned_kb_entry_count
   FROM topics t
 `;
 
@@ -739,6 +747,7 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
             masteredSubskillCount: 0,
             migratedSubskillCount: 0,
             dueCardCount: 0,
+            ownedKbEntryCount: 0,
             updatedAt: now,
           };
         } catch (err) {
@@ -806,7 +815,10 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
       });
     },
 
-    async deleteTopic(topicId: string): Promise<boolean> {
+    async deleteTopic(
+      topicId: string,
+      options: DeleteTopicOptions = {}
+    ): Promise<boolean> {
       const existsRes = await pool.query<{ id: string }>(
         "SELECT id FROM topics WHERE id = $1",
         [topicId]
@@ -815,34 +827,45 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
         return false;
       }
 
-      // Delete topic-owned KB entries (leaving shared references/glossary intact).
-      const topicEntryRes = await pool.query<{ id: string }>(
-        "SELECT id FROM kb_entries WHERE topic_id = $1",
-        [topicId]
-      );
-      const topicEntryIds = topicEntryRes.rows.map((r) => r.id);
-      if (topicEntryIds.length > 0) {
-        await deleteSearchTokensInChunks("entry_id = ANY($1)", [topicEntryIds]);
-        await deleteIdsInChunks(
-          "kb_entry_revisions",
-          "SELECT id FROM kb_entry_revisions WHERE entry_id = ANY($1)",
-          [topicEntryIds]
-        );
-        await deleteTuplesInChunks(
-          "kb_entry_links",
-          ["from_entry_id", "to_entry_id", "relation"],
-          "from_entry_id = ANY($1) OR to_entry_id = ANY($1)",
-          [topicEntryIds]
-        );
-        await updateColumnNullInChunks(
-          "kb_suggestions",
-          "target_entry_id",
-          "target_entry_id = ANY($1)",
-          [topicEntryIds]
-        );
-        await deleteIdsInChunks(
-          "kb_entries",
+      const deleteKbEntries = options.deleteKbEntries ?? false;
+      if (deleteKbEntries) {
+        // Delete topic-owned KB entries (leaving shared references/glossary intact).
+        const topicEntryRes = await pool.query<{ id: string }>(
           "SELECT id FROM kb_entries WHERE topic_id = $1",
+          [topicId]
+        );
+        const topicEntryIds = topicEntryRes.rows.map((r) => r.id);
+        if (topicEntryIds.length > 0) {
+          await deleteSearchTokensInChunks("entry_id = ANY($1)", [topicEntryIds]);
+          await deleteIdsInChunks(
+            "kb_entry_revisions",
+            "SELECT id FROM kb_entry_revisions WHERE entry_id = ANY($1)",
+            [topicEntryIds]
+          );
+          await deleteTuplesInChunks(
+            "kb_entry_links",
+            ["from_entry_id", "to_entry_id", "relation"],
+            "from_entry_id = ANY($1) OR to_entry_id = ANY($1)",
+            [topicEntryIds]
+          );
+          await updateColumnNullInChunks(
+            "kb_suggestions",
+            "target_entry_id",
+            "target_entry_id = ANY($1)",
+            [topicEntryIds]
+          );
+          await deleteIdsInChunks(
+            "kb_entries",
+            "SELECT id FROM kb_entries WHERE topic_id = $1",
+            [topicId]
+          );
+        }
+      } else {
+        // Preserve topic-owned KB entries in the standalone library.
+        await updateColumnNullInChunks(
+          "kb_entries",
+          "topic_id",
+          "topic_id = $1",
           [topicId]
         );
       }

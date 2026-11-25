@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import {
@@ -55,6 +55,10 @@ import {
   updateTopic,
   type ClientSocraticStreamEvent,
 } from "../api/client.js";
+import {
+  DeleteTopicDialog,
+  TopicActionsMenu,
+} from "../components/DeleteTopicDialog.js";
 import { SessionWrapUpDrawer } from "../components/SessionWrapUpDrawer.js";
 import {
   BOTTOM_LOCK_THRESHOLD_PX,
@@ -113,6 +117,7 @@ function extractPatchBadges(metadataJson: string | null): string[] {
 
 export function SocraticStudioPage() {
   const { topicId } = useParams<{ topicId: string }>();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const isNarrow = useMediaQuery("(max-width: 960px)");
   const { settings, refreshAll } = useWorkspace();
@@ -140,6 +145,7 @@ export function SocraticStudioPage() {
   >(null);
 
   const [mobileMapOpen, setMobileMapOpen] = useState(false);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [synthesizingId, setSynthesizingId] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -947,6 +953,13 @@ export function SocraticStudioPage() {
                     void handleCloseSession(autoCommitDefault, false)
                   }
                 />
+                <TopicActionsMenu
+                  topicSlug={topic.slug}
+                  menuLabel="Topic actions"
+                  kbLabel="Open Topic Knowledgebase"
+                  isDisabled={isStreaming || isClosing}
+                  onDeleteClick={() => setDeleteDialogOpen(true)}
+                />
               </HStack>
             </HStack>
           </LayoutHeader>
@@ -1149,6 +1162,25 @@ export function SocraticStudioPage() {
             uniqueID: "session-cards-committed",
           });
           await Promise.all([refreshTopicState(), refreshAll()]);
+        }}
+      />
+
+      <DeleteTopicDialog
+        topic={
+          deleteDialogOpen
+            ? {
+                id: topic.id,
+                slug: topic.slug,
+                title: topic.title,
+                ownedKbEntryCount: detail.ownedKbEntryCount,
+              }
+            : null
+        }
+        onOpenChange={setDeleteDialogOpen}
+        onDeleted={async () => {
+          abortRef.current?.abort();
+          await refreshAll();
+          navigate("/learn", { replace: true });
         }}
       />
     </>

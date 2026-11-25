@@ -36,6 +36,11 @@ import {
   isCognitoAuthEnabled,
   signOutCognito,
 } from "../auth/cognitoAuth.js";
+import {
+  DeleteTopicDialog,
+  TopicActionsMenu,
+  type DeleteTopicTarget,
+} from "../components/DeleteTopicDialog.js";
 import { useWorkspace } from "../state/WorkspaceContext.js";
 
 const SIGN_OUT_PALETTE_ID = "__sign_out__";
@@ -43,9 +48,12 @@ const SIGN_OUT_PALETTE_ID = "__sign_out__";
 export function AppShellFrame({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { overview } = useWorkspace();
+  const { overview, refreshAll } = useWorkspace();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [topicToDelete, setTopicToDelete] = useState<DeleteTopicTarget | null>(
+    null
+  );
 
   const cognitoEnabled = isCognitoAuthEnabled();
 
@@ -282,6 +290,20 @@ export function AppShellFrame({ children }: { children: ReactNode }) {
                         }
                       />
                     }
+                    actions={
+                      <TopicActionsMenu
+                        topicSlug={topic.slug}
+                        menuLabel={`Topic actions for ${topic.title}`}
+                        onDeleteClick={() =>
+                          setTopicToDelete({
+                            id: topic.id,
+                            slug: topic.slug,
+                            title: topic.title,
+                            ownedKbEntryCount: topic.ownedKbEntryCount,
+                          })
+                        }
+                      />
+                    }
                   />
                 ))
               )}
@@ -305,6 +327,28 @@ export function AppShellFrame({ children }: { children: ReactNode }) {
           }
           if (target) {
             navigate(target);
+          }
+        }}
+      />
+
+      <DeleteTopicDialog
+        topic={topicToDelete}
+        onOpenChange={(open) => {
+          if (!open) setTopicToDelete(null);
+        }}
+        onDeleted={async (deleted) => {
+          await refreshAll();
+          const decodedPath = (() => {
+            try {
+              return decodeURIComponent(pathname);
+            } catch {
+              return pathname;
+            }
+          })();
+          if (decodedPath === `/learn/${deleted.id}`) {
+            navigate("/learn", { replace: true });
+          } else if (deleted.slug && decodedPath === `/kb/topics/${deleted.slug}`) {
+            navigate("/kb", { replace: true });
           }
         }}
       />

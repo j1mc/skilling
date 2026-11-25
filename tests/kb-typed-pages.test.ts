@@ -10,6 +10,7 @@ import { parseTypedKbQuery } from "../src/server/kb/searchTokenizer.js";
 import { createLLMService } from "../src/server/llm/llmService.js";
 import { setBedrockClientForTests } from "../src/server/llm/providers/bedrockProvider.js";
 import type { LLMService } from "../src/server/llm/types.js";
+import { buildTopicDetail } from "../src/server/socratic/turnOrchestrator.js";
 import {
   flattenKbEntrySearchText,
   parseKbEntryBody,
@@ -278,6 +279,27 @@ describe("Shared KB preservation & non-fatal post-session planning", () => {
         subskillLinks: [{ subskillId: subA.id, topicId: topicA.id, sortOrder: 1 }],
       });
 
+      const topicBConcept = await store.upsertKbEntry({
+        topicId: topicB.id,
+        entryType: "concept",
+        subtype: null,
+        title: "Topic B CNI Concept",
+        shortDescription: "Concept owned by Topic B.",
+        appliesToJson: '["Kubernetes"]',
+        bodyJson: JSON.stringify({
+          oneSentence: "Concept specific to topic B.",
+          mentalModel: "Overlay encapsulation.",
+          howItWorksMarkdown: "VXLAN packet flow.",
+          flowSteps: [],
+          misconceptions: [],
+          whyItMatters: "Cross-node pod routing.",
+          callouts: [],
+          checkYourself: [],
+        }),
+        searchText: "Topic B CNI Concept",
+        subskillLinks: [{ subskillId: subB.id, topicId: topicB.id, sortOrder: 1 }],
+      });
+
       const sharedRef = await store.upsertKbEntry({
         topicId: null,
         entryType: "reference",
@@ -326,19 +348,40 @@ describe("Shared KB preservation & non-fatal post-session planning", () => {
         ],
       });
 
+      // ownedKbEntryCount excludes linked shared References & Glossary
+      const summaries = await store.listTopics();
+      const summaryA = summaries.find((t) => t.id === topicA.id);
+      const summaryB = summaries.find((t) => t.id === topicB.id);
+      expect(summaryA?.ownedKbEntryCount).toBe(1);
+      expect(summaryB?.ownedKbEntryCount).toBe(1);
+      const detailA = await buildTopicDetail(store, topicA.id);
+      expect(detailA?.kbEntryCount).toBe(3);
+      expect(detailA?.ownedKbEntryCount).toBe(1);
+
+      // Default delete preserves topic-owned KB entries detached in the library
       await store.deleteTopic(topicA.id);
 
-      // Topic-scoped concept is deleted; shared entries survive
-      expect(await store.getKbEntryById(scopedConcept.id)).toBeNull();
+      const preservedConcept = await store.getKbEntryById(scopedConcept.id);
+      expect(preservedConcept).not.toBeNull();
+      expect(preservedConcept?.topicId).toBeNull();
+      const conceptHits = await store.searchKbEntries("Topic A Routing Concept");
+      expect(conceptHits.some((h) => h.entryId === scopedConcept.id)).toBe(true);
       expect(await store.getKbEntryById(sharedRef.id)).not.toBeNull();
       expect(await store.getKbEntryById(sharedGlossary.id)).not.toBeNull();
 
-      // Topic A links detached, Topic B links intact
+      // Topic A links detached, Topic B links intact (scoped concept + shared entries)
       expect(await store.listKbEntrySubskills({ topicId: topicA.id })).toEqual([]);
       const topicBLinks = await store.listKbEntrySubskills({ topicId: topicB.id });
       expect(topicBLinks.map((l) => l.entryId).sort()).toEqual(
-        [sharedRef.id, sharedGlossary.id].sort()
+        [topicBConcept.id, sharedRef.id, sharedGlossary.id].sort()
       );
+
+      // Explicit opt-in deletes Topic B's owned KB entries while keeping shared entries
+      await store.deleteTopic(topicB.id, { deleteKbEntries: true });
+      expect(await store.getKbEntryById(topicBConcept.id)).toBeNull();
+      expect(await store.getKbEntryById(sharedRef.id)).not.toBeNull();
+      expect(await store.getKbEntryById(sharedGlossary.id)).not.toBeNull();
+      expect(await store.listKbEntrySubskills({ topicId: topicB.id })).toEqual([]);
     } finally {
       await store.close();
     }

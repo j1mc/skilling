@@ -625,6 +625,31 @@ describe("Frontend client Web Crypto OAC SHA-256 signing & fetch SSE streaming",
       await new Promise((resolve) => setTimeout(resolve, 40));
       expect(abortCount).toBe(1);
 
+      // Verify deleteTopic sends expected DELETE URLs with/without deleteKbEntries query param
+      const createdB = await client.createTopic({
+        title: "Temporary Topic B",
+        targetLevel: 4,
+      });
+      expect(await client.deleteTopic(created.topic.id)).toEqual({
+        deleted: true,
+      });
+      expect(
+        await client.deleteTopic(createdB.topic.id, { deleteKbEntries: true })
+      ).toEqual({ deleted: true });
+
+      expect(
+        recordedRequests.some(
+          (r) => r.method === "DELETE" && r.url === `/api/topics/${created.topic.id}`
+        )
+      ).toBe(true);
+      expect(
+        recordedRequests.some(
+          (r) =>
+            r.method === "DELETE" &&
+            r.url === `/api/topics/${createdB.topic.id}?deleteKbEntries=true`
+        )
+      ).toBe(true);
+
       // Missing origin header / unauthenticated test returns typed ApiError
       const unauthClient = createApiClient({
         baseUrl,

@@ -41,7 +41,7 @@ const VALID_TYPE_TABS = new Set(["all", "concept", "task", "reference", "glossar
 export function KnowledgebasePage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { refreshAll } = useWorkspace();
+  const { refreshAll, refreshVersion } = useWorkspace();
 
   const rawType = searchParams.get("type") ?? "all";
   const activeType = VALID_TYPE_TABS.has(rawType) ? rawType : "all";
@@ -86,7 +86,7 @@ export function KnowledgebasePage() {
       });
     }, searchQuery.trim() ? 180 : 0);
     return () => clearTimeout(timer);
-  }, [activeType, activeTopicId, searchQuery, loadCatalog]);
+  }, [activeType, activeTopicId, searchQuery, loadCatalog, refreshVersion]);
 
   function handleTabChange(nextTab: string) {
     const next = new URLSearchParams(searchParams);
@@ -263,7 +263,13 @@ export function KnowledgebasePage() {
                           <Token
                             size="sm"
                             color="gray"
-                            label={hit.topicTitle ?? "Shared library"}
+                            label={
+                              hit.topicTitle ??
+                              (hit.entryType === "reference" ||
+                              hit.entryType === "glossary"
+                                ? "Shared library"
+                                : "Library")
+                            }
                           />
                         }
                       />
@@ -370,7 +376,12 @@ export function KnowledgebasePage() {
                                 <Token
                                   size="sm"
                                   color="blue"
-                                  label="Shared library"
+                                  label={
+                                    entry.entryType === "reference" ||
+                                    entry.entryType === "glossary"
+                                      ? "Shared library"
+                                      : "Library"
+                                  }
                                 />
                               )}
                               {entry.appliesTo.slice(0, 3).map((env) => (

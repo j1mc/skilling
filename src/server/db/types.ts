@@ -398,6 +398,10 @@ export interface SkillingSnapshot {
   appSettings: AppSettingRecord[];
 }
 
+export interface DeleteTopicOptions {
+  deleteKbEntries?: boolean;
+}
+
 export interface DataStore {
   readonly driver: SkillingDbDriver;
   ping(): Promise<void>;
@@ -418,7 +422,7 @@ export interface DataStore {
     topicId: string,
     patch: UpdateTopicRecordInput
   ): Promise<TopicRecord | null>;
-  deleteTopic(topicId: string): Promise<boolean>;
+  deleteTopic(topicId: string, options?: DeleteTopicOptions): Promise<boolean>;
 
   upsertSubskills(
     topicId: string,

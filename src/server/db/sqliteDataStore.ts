@@ -29,6 +29,7 @@ import type {
   CommitSessionCardInput,
   CreateFlashcardInput,
   DataStore,
+  DeleteTopicOptions,
   FlashcardRecord,
   FlashcardWithContextRecord,
   KbEntryLinkRecord,
@@ -91,6 +92,7 @@ interface RawTopicSummaryRow {
   mastered_subskill_count: number;
   migrated_subskill_count: number;
   due_card_count: number;
+  owned_kb_entry_count: number;
   updated_at: string;
 }
 
@@ -106,6 +108,7 @@ function mapTopicSummary(row: RawTopicSummaryRow): TopicSummary {
     masteredSubskillCount: Number(row.mastered_subskill_count ?? 0),
     migratedSubskillCount: Number(row.migrated_subskill_count ?? 0),
     dueCardCount: Number(row.due_card_count ?? 0),
+    ownedKbEntryCount: Number(row.owned_kb_entry_count ?? 0),
     updatedAt: row.updated_at,
   };
 }
@@ -380,7 +383,12 @@ const TOPIC_SUMMARY_SELECT = `
       SELECT COUNT(*)
       FROM flashcards f
       WHERE f.topic_id = t.id AND f.status = 'active' AND f.due_at <= ?
-    ) AS due_card_count
+    ) AS due_card_count,
+    (
+      SELECT COUNT(*)
+      FROM kb_entries e
+      WHERE e.topic_id = t.id
+    ) AS owned_kb_entry_count
   FROM topics t
 `;
 
@@ -553,6 +561,7 @@ export function createSqliteDataStore(
         masteredSubskillCount: 0,
         migratedSubskillCount: 0,
         dueCardCount: 0,
+        ownedKbEntryCount: 0,
         updatedAt: now,
       };
     },
@@ -599,11 +608,22 @@ export function createSqliteDataStore(
       return mapTopicRecordRow(updated);
     },
 
-    async deleteTopic(topicId: string): Promise<boolean> {
-      const res = db
-        .prepare("DELETE FROM topics WHERE id = ?")
-        .run(topicId);
-      return res.changes > 0;
+    async deleteTopic(
+      topicId: string,
+      options: DeleteTopicOptions = {}
+    ): Promise<boolean> {
+      const deleteKbEntries = options.deleteKbEntries ?? false;
+      return db.transaction(() => {
+        if (!deleteKbEntries) {
+          db.prepare(
+            "UPDATE kb_entries SET topic_id = NULL WHERE topic_id = ?"
+          ).run(topicId);
+        }
+        const res = db
+          .prepare("DELETE FROM topics WHERE id = ?")
+          .run(topicId);
+        return res.changes > 0;
+      })();
     },
 
     async upsertSubskills(

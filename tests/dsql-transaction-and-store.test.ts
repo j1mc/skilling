@@ -340,6 +340,111 @@ describe("DsqlDataStore SQL & integrity guarantees", () => {
     expect((deleteMsgQueries[1]?.params?.[0] as string[]).length).toBe(120);
     expect(executed.some((q) => /\bctid\b/i.test(q.sql))).toBe(false);
   });
+
+  it("detaches owned kb_entries by default on deleteTopic and deletes them only when deleteKbEntries is true", async () => {
+    const executed: Array<{ sql: string; params?: unknown[] }> = [];
+    let detachListedOnce = false;
+    let wipeListedOnce = false;
+
+    const mockPool: DsqlPoolLike = {
+      async query(text, values) {
+        executed.push({ sql: text, params: values });
+        if (text.includes("SELECT id FROM topics WHERE id = $1")) {
+          return { rows: [{ id: values?.[0] }] } as never;
+        }
+        if (
+          text.includes("SELECT id FROM kb_entries WHERE topic_id = $1 LIMIT")
+        ) {
+          const topicId = values?.[0];
+          if (topicId === "topic-detach" && !detachListedOnce) {
+            detachListedOnce = true;
+            return { rows: [{ id: "entry-keep-1" }] } as never;
+          }
+          if (topicId === "topic-wipe" && !wipeListedOnce) {
+            wipeListedOnce = true;
+            return { rows: [{ id: "entry-drop-1" }] } as never;
+          }
+          return { rows: [] } as never;
+        }
+        if (text.includes("SELECT id FROM kb_entries WHERE topic_id = $1")) {
+          return { rows: [{ id: "entry-drop-1" }] } as never;
+        }
+        if (text.includes("FROM kb_search_tokens")) {
+          return {
+            rows: [{ token: "route", entry_id: "entry-drop-1" }],
+          } as never;
+        }
+        if (text.includes("FROM kb_entry_revisions")) {
+          return { rows: [{ id: "rev-1" }] } as never;
+        }
+        if (text.includes("FROM kb_entry_links")) {
+          return {
+            rows: [
+              {
+                from_entry_id: "entry-drop-1",
+                to_entry_id: "entry-shared-1",
+                relation: "uses",
+              },
+            ],
+          } as never;
+        }
+        if (text.includes("FROM kb_suggestions WHERE target_entry_id")) {
+          return { rows: [{ id: "sugg-1" }] } as never;
+        }
+        return { rows: [] } as never;
+      },
+      async connect() {
+        return {
+          async query(text, values) {
+            executed.push({ sql: text, params: values });
+            return { rows: [], rowCount: 1 } as never;
+          },
+          release() {},
+        };
+      },
+      async end() {},
+    };
+
+    const store = createDsqlDataStore({
+      pool: mockPool,
+      txOptions: { sleep: async () => undefined },
+    });
+
+    expect(await store.deleteTopic("topic-detach")).toBe(true);
+    expect(
+      executed.some(
+        (q) =>
+          q.sql.includes("UPDATE kb_entries SET topic_id = NULL WHERE id = ANY($1)") &&
+          Array.isArray(q.params?.[0]) &&
+          (q.params?.[0] as string[]).includes("entry-keep-1")
+      )
+    ).toBe(true);
+    expect(
+      executed.some((q) => q.sql.startsWith("DELETE FROM kb_entries"))
+    ).toBe(false);
+
+    executed.length = 0;
+    expect(
+      await store.deleteTopic("topic-wipe", { deleteKbEntries: true })
+    ).toBe(true);
+    expect(
+      executed.some((q) => q.sql.includes("DELETE FROM kb_search_tokens"))
+    ).toBe(true);
+    expect(
+      executed.some((q) => q.sql.includes("DELETE FROM kb_entry_revisions"))
+    ).toBe(true);
+    expect(
+      executed.some((q) => q.sql.includes("DELETE FROM kb_entry_links"))
+    ).toBe(true);
+    expect(
+      executed.some((q) =>
+        q.sql.includes("UPDATE kb_suggestions SET target_entry_id = NULL")
+      )
+    ).toBe(true);
+    expect(
+      executed.some((q) => q.sql.startsWith("DELETE FROM kb_entries"))
+    ).toBe(true);
+  });
 });
 
 describe("SqliteDataStore & portable .json.gz snapshot roundtrip", () => {

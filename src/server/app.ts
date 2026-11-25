@@ -378,7 +378,12 @@ export function createAppHandler(options: AppServerOptions): AppRequestHandler {
               return;
             }
             if (method === "DELETE") {
-              const deleted = await store.deleteTopic(topicId);
+              const deleteKbEntriesParam = url.searchParams.get("deleteKbEntries");
+              const deleteKbEntries =
+                deleteKbEntriesParam === "true" || deleteKbEntriesParam === "1";
+              const deleted = await store.deleteTopic(topicId, {
+                deleteKbEntries,
+              });
               if (!deleted) {
                 respondError(404, "NOT_FOUND", `Topic ${topicId} not found`);
                 return;

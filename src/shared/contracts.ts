@@ -235,6 +235,7 @@ export const TopicSummarySchema = z.object({
   masteredSubskillCount: z.number(),
   migratedSubskillCount: z.number(),
   dueCardCount: z.number(),
+  ownedKbEntryCount: z.number().default(0),
   updatedAt: z.string(),
 });
 export type TopicSummary = z.infer<typeof TopicSummarySchema>;
@@ -312,6 +313,7 @@ export const TopicDetailSchema = z.object({
   activeSession: SessionDtoSchema.nullable(),
   messages: z.array(MessageDtoSchema),
   kbEntryCount: z.number().default(0),
+  ownedKbEntryCount: z.number().default(0),
   pendingKbSuggestionCount: z.number().default(0),
 });
 export type TopicDetail = z.infer<typeof TopicDetailSchema>;

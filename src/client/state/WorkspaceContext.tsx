@@ -27,6 +27,7 @@ interface WorkspaceContextValue {
   colorMode: ColorMode;
   isLoading: boolean;
   error: string | null;
+  refreshVersion: number;
   refreshAll: () => Promise<void>;
   applySettings: (next: PublicSettings) => void;
   setAppearance: (patch: {
@@ -48,6 +49,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   appearanceRef.current = appearance;
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshVersion, setRefreshVersion] = useState(0);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -58,6 +60,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       ]);
       setSettings(nextSettings);
       setOverview(nextOverview);
+      setRefreshVersion((v) => v + 1);
       const nextAppearance = {
         themeSlug: nextSettings.themeSlug,
         colorMode: nextSettings.colorMode,
@@ -117,6 +120,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       colorMode: appearance.colorMode,
       isLoading,
       error,
+      refreshVersion,
       refreshAll,
       applySettings,
       setAppearance,
@@ -128,6 +132,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       appearance.colorMode,
       isLoading,
       error,
+      refreshVersion,
       refreshAll,
       applySettings,
       setAppearance,

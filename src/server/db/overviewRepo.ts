@@ -48,6 +48,7 @@ interface RawTopicSummaryRow {
   mastered_subskill_count: number;
   migrated_subskill_count: number;
   due_card_count: number;
+  owned_kb_entry_count: number;
   updated_at: string;
 }
 
@@ -63,6 +64,7 @@ function mapTopicSummary(row: RawTopicSummaryRow): TopicSummary {
     masteredSubskillCount: row.mastered_subskill_count,
     migratedSubskillCount: row.migrated_subskill_count,
     dueCardCount: row.due_card_count,
+    ownedKbEntryCount: row.owned_kb_entry_count,
     updatedAt: row.updated_at,
   };
 }
@@ -99,7 +101,12 @@ export function listTopics(db: Database.Database, limit = 50): TopicSummary[] {
           SELECT COUNT(*)
           FROM flashcards f
           WHERE f.topic_id = t.id AND f.status = 'active' AND f.due_at <= ?
-        ) AS due_card_count
+        ) AS due_card_count,
+        (
+          SELECT COUNT(*)
+          FROM kb_entries e
+          WHERE e.topic_id = t.id
+        ) AS owned_kb_entry_count
       FROM topics t
       ORDER BY t.updated_at DESC
       LIMIT ?
@@ -139,6 +146,7 @@ export function createTopic(
     masteredSubskillCount: 0,
     migratedSubskillCount: 0,
     dueCardCount: 0,
+    ownedKbEntryCount: 0,
     updatedAt: now,
   };
 }

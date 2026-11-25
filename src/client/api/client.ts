@@ -493,9 +493,13 @@ export function createApiClient(options: ApiClientOptions = {}) {
         }
       );
     },
-    deleteTopic(topicId: string): Promise<{ deleted: boolean }> {
+    deleteTopic(
+      topicId: string,
+      options?: { deleteKbEntries?: boolean }
+    ): Promise<{ deleted: boolean }> {
+      const qs = options?.deleteKbEntries ? "?deleteKbEntries=true" : "";
       return requestJson<{ deleted: boolean }>(
-        `/api/topics/${encodeURIComponent(topicId)}`,
+        `/api/topics/${encodeURIComponent(topicId)}${qs}`,
         {
           method: "DELETE",
         }

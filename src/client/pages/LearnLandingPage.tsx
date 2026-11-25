@@ -30,6 +30,11 @@ import { Token } from "@astryxdesign/core/Token";
 import { AcademicCapIcon, SparklesIcon } from "@heroicons/react/24/outline";
 import type { LearnIntakeResult, TopicSummary } from "../../shared/contracts.js";
 import { listTopics, submitLearnIntake } from "../api/client.js";
+import {
+  DeleteTopicDialog,
+  TopicActionsMenu,
+  type DeleteTopicTarget,
+} from "../components/DeleteTopicDialog.js";
 import { useWorkspace } from "../state/WorkspaceContext.js";
 
 const PHASE_LABELS: Record<string, string> = {
@@ -49,7 +54,7 @@ const STARTER_PROMPTS = [
 
 export function LearnLandingPage() {
   const navigate = useNavigate();
-  const { refreshAll } = useWorkspace();
+  const { refreshAll, refreshVersion } = useWorkspace();
   const toast = useToast();
 
   const [prompt, setPrompt] = useState("");
@@ -62,6 +67,9 @@ export function LearnLandingPage() {
   const [topics, setTopics] = useState<TopicSummary[]>([]);
   const [isLoadingTopics, setIsLoadingTopics] = useState(true);
   const [intakeError, setIntakeError] = useState<string | null>(null);
+  const [topicToDelete, setTopicToDelete] = useState<DeleteTopicTarget | null>(
+    null
+  );
 
   const loadTopics = useCallback(async () => {
     setIsLoadingTopics(true);
@@ -77,7 +85,7 @@ export function LearnLandingPage() {
 
   useEffect(() => {
     void loadTopics();
-  }, [loadTopics]);
+  }, [loadTopics, refreshVersion]);
 
   async function runIntake(rawText: string, forceCourse = false) {
     const trimmed = rawText.trim();
@@ -126,7 +134,8 @@ export function LearnLandingPage() {
   }
 
   return (
-    <Layout
+    <>
+      <Layout
       height="fill"
       contentWidth={960}
       header={
@@ -293,7 +302,21 @@ export function LearnLandingPage() {
                           />
                         }
                         endContent={
-                          <Timestamp value={topic.updatedAt} format="relative" />
+                          <HStack gap={2} vAlign="center">
+                            <Timestamp value={topic.updatedAt} format="relative" />
+                            <TopicActionsMenu
+                              topicSlug={topic.slug}
+                              menuLabel={`Topic actions for ${topic.title}`}
+                              onDeleteClick={() =>
+                                setTopicToDelete({
+                                  id: topic.id,
+                                  slug: topic.slug,
+                                  title: topic.title,
+                                  ownedKbEntryCount: topic.ownedKbEntryCount,
+                                })
+                              }
+                            />
+                          </HStack>
                         }
                       />
                     ))}
@@ -305,5 +328,16 @@ export function LearnLandingPage() {
         </LayoutContent>
       }
     />
+
+      <DeleteTopicDialog
+        topic={topicToDelete}
+        onOpenChange={(open) => {
+          if (!open) setTopicToDelete(null);
+        }}
+        onDeleted={async () => {
+          await Promise.all([loadTopics(), refreshAll()]);
+        }}
+      />
+    </>
   );
 }
