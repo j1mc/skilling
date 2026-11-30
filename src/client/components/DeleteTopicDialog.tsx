@@ -103,17 +103,19 @@ export function DeleteTopicDialog({
             : `Deleted "${target.title}".`,
         uniqueID: `topic-deleted-${target.id}`,
       });
-      onOpenChange(false);
-      await onDeleted(target, shouldDeleteKb);
     } catch (err) {
       toast({
         type: "error",
         body: err instanceof Error ? err.message : "Could not delete topic",
         uniqueID: `topic-delete-error-${target.id}`,
       });
-    } finally {
       setIsDeleting(false);
+      return;
     }
+    setIsDeleting(false);
+    onOpenChange(false);
+    // The topic is already gone; a refresh failure must not read as a failed delete.
+    await onDeleted(target, shouldDeleteKb);
   }
 
   return (

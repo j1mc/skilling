@@ -860,14 +860,6 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
             [topicId]
           );
         }
-      } else {
-        // Preserve topic-owned KB entries in the standalone library.
-        await updateColumnNullInChunks(
-          "kb_entries",
-          "topic_id",
-          "topic_id = $1",
-          [topicId]
-        );
       }
 
       // Detach all subskill links belonging to this topic (including shared entries).
@@ -920,6 +912,16 @@ export function createDsqlDataStore(options: DsqlDataStoreOptions): DataStore {
         "SELECT id FROM subskills WHERE topic_id = $1",
         [topicId]
       );
+
+      // Detach last so a mid-way failure leaves entries attached to the topic.
+      if (!deleteKbEntries) {
+        await updateColumnNullInChunks(
+          "kb_entries",
+          "topic_id",
+          "topic_id = $1",
+          [topicId]
+        );
+      }
 
       const deletedTopic = await runTx(async (client) => {
         const res = await client.query("DELETE FROM topics WHERE id = $1", [
