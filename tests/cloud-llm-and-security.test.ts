@@ -37,6 +37,8 @@ import {
   resolveBedrockCacheMode,
   setBedrockClientForTests,
   streamBedrockSocraticTurn,
+  supportsBedrockServiceTier,
+  supportsBedrockTemperature,
 } from "../src/server/llm/providers/bedrockProvider.js";
 import { openaiCompatibleProvider } from "../src/server/llm/providers/openaiCompatibleProvider.js";
 import {
@@ -277,6 +279,17 @@ describe("Bedrock Converse, 1h prompt caching, tool validation & zero-byte failo
       )
     ).toBe("5m");
     expect(resolveBedrockCacheMode("us.amazon.nova-lite-v1:0")).toBe("5m");
+    expect(supportsBedrockTemperature("us.amazon.ergo-1.0")).toBe(false);
+    expect(
+      supportsBedrockTemperature(
+        "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/skilling-socratic-v2",
+        "socratic",
+        { BEDROCK_PROFILE_SOCRATIC_TARGET_MODEL: "us.amazon.ergo-1.0" }
+      )
+    ).toBe(false);
+    expect(supportsBedrockTemperature("us.anthropic.claude-sonnet-4-6")).toBe(true);
+    expect(supportsBedrockServiceTier("us.amazon.ergo-1.0")).toBe(false);
+    expect(supportsBedrockServiceTier("us.anthropic.claude-sonnet-4-6")).toBe(true);
     expect(resolveBedrockCacheMode("us.anthropic.claude-haiku-4-5-20251001-v1:0")).toBe("none");
     expect(resolveBedrockCacheMode("us.anthropic.claude-opus-4-6-v1")).toBe("none");
 
@@ -858,6 +871,100 @@ describe("Bedrock Converse, 1h prompt caching, tool validation & zero-byte failo
     expect(doneEvent?.type === "done" && doneEvent.fullText).toBe(
       "Noted. Let me set up your skill map now.\n\nWhat does route metric 100 change?"
     );
+  });
+
+  it("omits temperature proactively for Amazon Ergo and retries/memoizes on temperature ValidationException", async () => {
+    const captured: ConverseCommand[] = [];
+    let unknownModelPingAttempts = 0;
+
+    setBedrockClientForTests({
+      async send(cmd) {
+        if (!(cmd instanceof ConverseCommand)) {
+          throw new Error("Unexpected command type");
+        }
+        captured.push(cmd);
+
+        if (cmd.input.modelId === "us.custom.reasoning-v1" && cmd.input.inferenceConfig?.temperature !== undefined) {
+          unknownModelPingAttempts += 1;
+          const err = new Error(
+            "This model doesn't support the temperature field. Remove temperature and try again."
+          );
+          err.name = "ValidationException";
+          throw err;
+        }
+
+        return {
+          output: {
+            message: {
+              role: "assistant",
+              content: [{ text: JSON.stringify({ ok: true }) }],
+            },
+          },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        } as never;
+      },
+    });
+
+    // 1. Amazon Ergo 1.0 omits temperature & serviceTier proactively and raises maxTokens
+    await bedrockProvider.ping({
+      provider: "bedrock",
+      model: "us.amazon.ergo-1.0",
+      baseUrl: "",
+      cloudMode: true,
+      bedrockConfigured: true,
+    });
+    expect(captured[0]?.input.inferenceConfig).toEqual({ maxTokens: 2048 });
+    expect("temperature" in (captured[0]?.input.inferenceConfig ?? {})).toBe(false);
+    expect(captured[0]?.input.serviceTier).toBeUndefined();
+
+    const ergoJson = await bedrockProvider.generateJson(
+      {
+        provider: "bedrock",
+        model: "us.amazon.ergo-1.0",
+        baseUrl: "",
+        cloudMode: true,
+        bedrockConfigured: true,
+      },
+      {
+        systemPrompt: "Return JSON",
+        messages: [{ role: "user", content: "hi" }],
+      },
+      z.object({ ok: z.boolean() })
+    );
+    expect(ergoJson).toEqual({ ok: true });
+    expect(captured[1]?.input.inferenceConfig).toEqual({ maxTokens: 8192 });
+    expect("temperature" in (captured[1]?.input.inferenceConfig ?? {})).toBe(false);
+    expect(captured[1]?.input.serviceTier).toBeUndefined();
+
+    // 2. Unlisted model that rejects temperature retries without it and memoizes
+    await bedrockProvider.ping({
+      provider: "bedrock",
+      model: "us.custom.reasoning-v1",
+      baseUrl: "",
+      cloudMode: true,
+      bedrockConfigured: true,
+    });
+    expect(unknownModelPingAttempts).toBe(1);
+    expect(captured[2]?.input.inferenceConfig?.temperature).toBe(0);
+    expect("temperature" in (captured[3]?.input.inferenceConfig ?? {})).toBe(false);
+
+    const jsonRes = await bedrockProvider.generateJson(
+      {
+        provider: "bedrock",
+        model: "us.custom.reasoning-v1",
+        baseUrl: "",
+        cloudMode: true,
+        bedrockConfigured: true,
+      },
+      {
+        systemPrompt: "Return JSON",
+        messages: [{ role: "user", content: "hi" }],
+      },
+      z.object({ ok: z.boolean() })
+    );
+    expect(jsonRes).toEqual({ ok: true });
+    expect(captured).toHaveLength(5);
+    expect("temperature" in (captured[4]?.input.inferenceConfig ?? {})).toBe(false);
   });
 });
 

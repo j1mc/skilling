@@ -50,6 +50,8 @@ const flexUnsupportedModels = new Set<string>();
 const serviceTierUnsupportedModels = new Set<string>();
 // Memoizes models/profiles that reject cachePoint blocks
 const cacheUnsupportedModels = new Set<string>();
+// Memoizes models/profiles that reject inferenceConfig.temperature
+const temperatureUnsupportedModels = new Set<string>();
 
 function resolveAwsRegion(): string {
   return (
@@ -85,6 +87,7 @@ export function resetBedrockStateForTests(): void {
   flexUnsupportedModels.clear();
   serviceTierUnsupportedModels.clear();
   cacheUnsupportedModels.clear();
+  temperatureUnsupportedModels.clear();
 }
 
 export function resolveBedrockModelId(
@@ -122,6 +125,61 @@ export function resolveBedrockModelId(
     return config.bedrockProfileArns.extraction;
   }
   return config.model;
+}
+
+function resolveEffectiveBedrockModelId(
+  modelId: string,
+  task?: LLMTaskKind,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  if (!modelId.includes("application-inference-profile")) {
+    return modelId;
+  }
+  if (task === "extraction" && env.BEDROCK_PROFILE_EXTRACTION_TARGET_MODEL?.trim()) {
+    return env.BEDROCK_PROFILE_EXTRACTION_TARGET_MODEL.trim();
+  }
+  if (task === "synthesis") {
+    const synthesisTarget =
+      env.BEDROCK_PROFILE_SYNTHESIS_TARGET_MODEL?.trim() ||
+      env.BEDROCK_PROFILE_SOCRATIC_TARGET_MODEL?.trim();
+    if (synthesisTarget) return synthesisTarget;
+  }
+  if (env.BEDROCK_PROFILE_SOCRATIC_TARGET_MODEL?.trim()) {
+    return env.BEDROCK_PROFILE_SOCRATIC_TARGET_MODEL.trim();
+  }
+  return modelId;
+}
+
+function isBedrockErgoModel(
+  modelId: string,
+  task?: LLMTaskKind,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  return resolveEffectiveBedrockModelId(modelId, task, env)
+    .toLowerCase()
+    .includes("amazon.ergo");
+}
+
+export function supportsBedrockTemperature(
+  modelId: string,
+  task?: LLMTaskKind,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (temperatureUnsupportedModels.has(modelId)) {
+    return false;
+  }
+  return !isBedrockErgoModel(modelId, task, env);
+}
+
+export function supportsBedrockServiceTier(
+  modelId: string,
+  task?: LLMTaskKind,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (serviceTierUnsupportedModels.has(modelId)) {
+    return false;
+  }
+  return !isBedrockErgoModel(modelId, task, env);
 }
 
 export type CacheMode = "1h" | "5m" | "none";
@@ -257,6 +315,12 @@ function isCachePointValidationError(err: unknown): boolean {
   );
 }
 
+function isTemperatureValidationError(err: unknown): boolean {
+  const message = extractValidationMessage(err);
+  if (!message) return false;
+  return /\btemperature\b/i.test(message);
+}
+
 function createNamedBedrockError(name: string, message: string): Error {
   const err = new Error(message);
   err.name = name;
@@ -302,25 +366,36 @@ function throwIfStreamErrorEvent(event: StreamEventChunk): void {
   }
 }
 
-async function sendWithServiceTierFallback<T>(
+async function sendWithBedrockFallbacks<T>(
   modelId: string,
-  allowFlex: boolean,
-  sendAttempt: (tier: "flex" | "default" | undefined) => Promise<T>
+  options: {
+    allowFlex: boolean;
+    allowServiceTier: boolean;
+    includeTemperature: boolean;
+  },
+  sendAttempt: (attempt: {
+    tier: "flex" | "default" | undefined;
+    includeTemperature: boolean;
+  }) => Promise<T>
 ): Promise<T> {
-  const tierCandidates: Array<"flex" | "default" | undefined> =
-    serviceTierUnsupportedModels.has(modelId)
-      ? [undefined]
-      : flexUnsupportedModels.has(modelId) || !allowFlex
-        ? ["default", undefined]
-        : ["flex", "default", undefined];
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const tier: "flex" | "default" | undefined =
+      !options.allowServiceTier || serviceTierUnsupportedModels.has(modelId)
+        ? undefined
+        : flexUnsupportedModels.has(modelId) || !options.allowFlex
+          ? "default"
+          : "flex";
+    const includeTemperature =
+      options.includeTemperature && !temperatureUnsupportedModels.has(modelId);
 
-  for (let i = 0; i < tierCandidates.length; i += 1) {
-    const tier = tierCandidates[i];
     try {
-      return await sendAttempt(tier);
+      return await sendAttempt({ tier, includeTemperature });
     } catch (err) {
-      const hasMore = i < tierCandidates.length - 1;
-      if (hasMore && tier !== undefined && isServiceTierValidationError(err)) {
+      if (includeTemperature && isTemperatureValidationError(err)) {
+        temperatureUnsupportedModels.add(modelId);
+        continue;
+      }
+      if (tier !== undefined && isServiceTierValidationError(err)) {
         if (tier === "flex") {
           flexUnsupportedModels.add(modelId);
         } else {
@@ -332,7 +407,7 @@ async function sendWithServiceTierFallback<T>(
       throw err;
     }
   }
-  throw new Error("Unreachable serviceTier fallback state");
+  throw new Error("Unreachable Bedrock fallback state");
 }
 
 function mergeUsage(
@@ -392,7 +467,8 @@ export async function* streamBedrockSocraticTurn(
     for (let sendAttempt = 0; sendAttempt < 3; sendAttempt += 1) {
       const cacheMode = resolveBedrockCacheMode(modelId);
       const cachePoint = buildCachePointBlock(cacheMode);
-      const useDefaultTier = !serviceTierUnsupportedModels.has(modelId);
+      const isErgo = isBedrockErgoModel(modelId, "socratic");
+      const useDefaultTier = supportsBedrockServiceTier(modelId, "socratic");
       const systemBlocks: SystemContentBlock[] = [
         { text: SOCRATIC_STATIC_SYSTEM_PROMPT },
         ...(cachePoint ? [cachePoint] : []),
@@ -406,7 +482,7 @@ export async function* streamBedrockSocraticTurn(
             system: systemBlocks,
             messages: conversationMessages,
             toolConfig: { tools: SOCRATIC_BEDROCK_TOOLS },
-            inferenceConfig: { maxTokens: 1024 },
+            inferenceConfig: { maxTokens: isErgo ? 4096 : 1024 },
             ...(useDefaultTier ? { serviceTier: { type: "default" } } : {}),
           }),
           { abortSignal: input.signal }
@@ -597,19 +673,27 @@ export async function* streamBedrockSocraticTurn(
 export const bedrockProvider: ProviderAdapter = {
   async *streamText(config: ResolvedLLMConfig, request: ProviderPromptRequest) {
     const client = getBedrockClient();
-    const modelId = resolveBedrockModelId(config, request.task ?? "socratic");
-    const response = (await sendWithServiceTierFallback(
+    const task = request.task ?? "socratic";
+    const modelId = resolveBedrockModelId(config, task);
+    const isErgo = isBedrockErgoModel(modelId, task);
+    const response = (await sendWithBedrockFallbacks(
       modelId,
-      false,
-      (tier) =>
+      {
+        allowFlex: false,
+        allowServiceTier: supportsBedrockServiceTier(modelId, task),
+        includeTemperature:
+          request.temperature !== undefined &&
+          supportsBedrockTemperature(modelId, task),
+      },
+      ({ tier, includeTemperature }) =>
         client.send(
           new ConverseStreamCommand({
             modelId,
             system: [{ text: request.systemPrompt }],
             messages: toBedrockMessages(request.messages),
             inferenceConfig: {
-              maxTokens: request.maxTokens ?? 1024,
-              temperature: request.temperature,
+              maxTokens: request.maxTokens ?? (isErgo ? 4096 : 1024),
+              ...(includeTemperature ? { temperature: request.temperature } : {}),
             },
             ...(tier ? { serviceTier: { type: tier } } : {}),
           }),
@@ -643,14 +727,19 @@ export const bedrockProvider: ProviderAdapter = {
     schema: z.ZodType<T, z.ZodTypeDef, unknown>
   ): Promise<T> {
     const client = getBedrockClient();
-    const modelId = resolveBedrockModelId(
-      config,
-      request.task ?? "extraction"
-    );
-    const maxTokens =
+    const task = request.task ?? "extraction";
+    const modelId = resolveBedrockModelId(config, task);
+    const isErgo = isBedrockErgoModel(modelId, task);
+    const baseMaxTokens =
       request.maxTokens ?? (request.task === "synthesis" ? 4096 : 2048);
+    const maxTokens = isErgo
+      ? Math.max(baseMaxTokens, 8192)
+      : baseMaxTokens;
 
-    const buildCommand = (tier: "flex" | "default" | undefined) =>
+    const buildCommand = (
+      tier: "flex" | "default" | undefined,
+      includeTemperature: boolean
+    ) =>
       new ConverseCommand({
         modelId,
         system: [
@@ -662,13 +751,24 @@ export const bedrockProvider: ProviderAdapter = {
         messages: toBedrockMessages(request.messages),
         inferenceConfig: {
           maxTokens,
-          temperature: request.temperature ?? 0.2,
+          ...(includeTemperature
+            ? { temperature: request.temperature ?? 0.2 }
+            : {}),
         },
         ...(tier ? { serviceTier: { type: tier } } : {}),
       });
 
-    const response = (await sendWithServiceTierFallback(modelId, true, (tier) =>
-      client.send(buildCommand(tier), { abortSignal: request.signal })
+    const response = (await sendWithBedrockFallbacks(
+      modelId,
+      {
+        allowFlex: true,
+        allowServiceTier: supportsBedrockServiceTier(modelId, task),
+        includeTemperature: supportsBedrockTemperature(modelId, task),
+      },
+      ({ tier, includeTemperature }) =>
+        client.send(buildCommand(tier, includeTemperature), {
+          abortSignal: request.signal,
+        })
     )) as ConverseCommandOutput;
 
     if (response.usage) {
@@ -693,16 +793,27 @@ export const bedrockProvider: ProviderAdapter = {
   async ping(config: ResolvedLLMConfig): Promise<{ model: string }> {
     const client = getBedrockClient();
     const modelId = resolveBedrockModelId(config, "ping");
-    await sendWithServiceTierFallback(modelId, false, (tier) =>
-      client.send(
-        new ConverseCommand({
-          modelId,
-          messages: [{ role: "user", content: [{ text: "Reply with OK." }] }],
-          inferenceConfig: { maxTokens: 8, temperature: 0 },
-          ...(tier ? { serviceTier: { type: tier } } : {}),
-        }),
-        { abortSignal: AbortSignal.timeout(15_000) }
-      )
+    const isErgo = isBedrockErgoModel(modelId, "ping");
+    await sendWithBedrockFallbacks(
+      modelId,
+      {
+        allowFlex: false,
+        allowServiceTier: supportsBedrockServiceTier(modelId, "ping"),
+        includeTemperature: supportsBedrockTemperature(modelId, "ping"),
+      },
+      ({ tier, includeTemperature }) =>
+        client.send(
+          new ConverseCommand({
+            modelId,
+            messages: [{ role: "user", content: [{ text: "Reply with OK." }] }],
+            inferenceConfig: {
+              maxTokens: isErgo ? 2048 : 8,
+              ...(includeTemperature ? { temperature: 0 } : {}),
+            },
+            ...(tier ? { serviceTier: { type: tier } } : {}),
+          }),
+          { abortSignal: AbortSignal.timeout(15_000) }
+        )
     );
     return { model: modelId };
   },
