@@ -12,7 +12,10 @@ import {
 } from "@aws-sdk/client-bedrock-runtime";
 import { NodeHttpHandler } from "@smithy/node-http-handler";
 import type { z } from "zod";
-import { DEFAULT_BEDROCK_EXTRACTION_MODEL } from "../../../shared/contracts.js";
+import {
+  DEFAULT_BEDROCK_EXTRACTION_MODEL,
+  DEFAULT_MODELS_BY_PROVIDER,
+} from "../../../shared/contracts.js";
 import { recordLlmUsage } from "../../observability/logger.js";
 import { parseAndValidateJson } from "../jsonUtils.js";
 import {
@@ -91,7 +94,7 @@ export function resolveBedrockModelId(
 ): string {
   const socraticTarget =
     env.BEDROCK_PROFILE_SOCRATIC_TARGET_MODEL?.trim() ||
-    "us.anthropic.claude-sonnet-4-6";
+    DEFAULT_MODELS_BY_PROVIDER.bedrock;
   if (
     task === "socratic" &&
     config.bedrockProfileArns?.socratic &&
@@ -99,10 +102,12 @@ export function resolveBedrockModelId(
   ) {
     return config.bedrockProfileArns.socratic;
   }
+  const synthesisTarget =
+    env.BEDROCK_PROFILE_SYNTHESIS_TARGET_MODEL?.trim() || socraticTarget;
   if (
     task === "synthesis" &&
     config.bedrockProfileArns?.synthesis &&
-    (!config.model || config.model === socraticTarget)
+    (!config.model || config.model === synthesisTarget)
   ) {
     return config.bedrockProfileArns.synthesis;
   }
@@ -154,8 +159,8 @@ export function resolveBedrockCacheMode(
     return "1h";
   }
 
-  // Amazon Nova models support 5m cachePoint (omit ttl).
-  if (lower.includes("amazon.nova")) {
+  // Amazon Nova & Amazon Ergo models support 5m cachePoint (omit ttl).
+  if (lower.includes("amazon.nova") || lower.includes("amazon.ergo")) {
     return "5m";
   }
 

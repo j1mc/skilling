@@ -43,7 +43,7 @@ echo
 echo "--- 3. Amazon Bedrock Cross-Region Inference Profiles ---"
 PROFILES_JSON="$(aws bedrock list-inference-profiles --region "$REGION" --output json 2>/dev/null || true)"
 if [[ -n "$PROFILES_JSON" ]]; then
-  for PROFILE_ID in "us.anthropic.claude-sonnet-4-6" "us.amazon.nova-lite-v1:0"; do
+  for PROFILE_ID in "us.amazon.ergo-1.0" "us.anthropic.claude-sonnet-4-6"; do
     FOUND="$(printf '%s' "$PROFILES_JSON" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); const ok=(d.inferenceProfileSummaries||[]).some(p=>p.inferenceProfileId==='$PROFILE_ID'); console.log(ok ? 'FOUND' : 'MISSING');")"
     echo "  $PROFILE_ID: $FOUND"
   done

@@ -29,6 +29,7 @@ export interface ModelSetupGuideDrawerProps {
 
 const BEDROCK_IAM_SNIPPET = `// infra/lib/appStack.ts
 const bedrockFoundationResources = [
+  "arn:aws:bedrock:*::foundation-model/amazon.ergo-*",
   "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-*",
   "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-*",
   "arn:aws:bedrock:*::foundation-model/amazon.nova-*",
@@ -73,7 +74,7 @@ ollama pull llama3.2
 const BEDROCK_LOCAL_ENV = `AWS_REGION=us-east-1
 AWS_PROFILE=your-aws-profile
 LLM_PROVIDER=bedrock
-LLM_MODEL=us.anthropic.claude-sonnet-4-6`;
+LLM_MODEL=us.amazon.ergo-1.0`;
 
 export function ModelSetupGuideDrawer({
   isOpen,
@@ -174,9 +175,8 @@ export function ModelSetupGuideDrawer({
                       if the primary provider throttles, times out (12s TTFB),
                       or trips the 3-failure circuit breaker (60s cooldown). On
                       Bedrock, flashcard extraction defaults to{" "}
-                      <Code size="inherit">us.anthropic.claude-sonnet-4-6</Code>{" "}
-                      (it writes corrected answers, so it needs a strong
-                      model) unless overridden by the Extraction model
+                      <Code size="inherit">us.amazon.ergo-1.0</Code>{" "}
+                      unless overridden by the Extraction model
                       setting or{" "}
                       <Code size="inherit">LLM_MODEL_EXTRACTION</Code>.
                     </Text>
@@ -199,9 +199,14 @@ export function ModelSetupGuideDrawer({
                     </Text>
                     <List density="balanced" hasDividers>
                       <ListItem
+                        itemKey="ergo"
+                        label="Amazon Ergo 1.0"
+                        description="Default Socratic dialogue, KB synthesis, and flashcard extraction model with 5-minute prompt caching."
+                      />
+                      <ListItem
                         itemKey="sonnet"
                         label="Anthropic Claude Sonnet (4.5 / 4.6+)"
-                        description="Primary Socratic dialogue & synthesis models with 1-hour prompt caching."
+                        description="Socratic dialogue & synthesis models with 1-hour prompt caching."
                       />
                       <ListItem
                         itemKey="haiku"
@@ -229,9 +234,9 @@ export function ModelSetupGuideDrawer({
                       <Text type="supporting" color="secondary">
                         When the default models are selected, requests route
                         through dedicated tagged application profiles (
-                        <Code size="inherit">skilling-socratic</Code>,{" "}
-                        <Code size="inherit">skilling-synthesis</Code>,{" "}
-                        <Code size="inherit">skilling-extraction</Code>) for AWS
+                        <Code size="inherit">skilling-socratic-v2</Code>,{" "}
+                        <Code size="inherit">skilling-synthesis-v2</Code>,{" "}
+                        <Code size="inherit">skilling-extraction-v3</Code>) for AWS
                         cost attribution.
                       </Text>
                     </VStack>

@@ -20,7 +20,7 @@ Skilling supports five top-level AI providers across **AWS Cloud Mode** and **Lo
    - Use **Refresh models** (`?refresh=1`) to bypass the 10-minute server-side catalog cache (`600s` TTL).
 2. **Automatic Fallback & Task Routing:**
    - **Zero-byte failover:** When a **Fallback provider** + **Fallback model** is configured, Skilling fails over automatically before the first streamed token if the primary provider throttles, times out (`12s` TTFB), or trips the 3-failure circuit breaker (`60s` cooldown).
-   - **Bedrock task defaults:** On Bedrock, flashcard extraction defaults to `us.anthropic.claude-sonnet-4-6` (unless the **Extraction model** setting or `LLM_MODEL_EXTRACTION` is set), while Socratic tutoring and KB synthesis use your selected model. When default models are active, requests route through cost-tagged application inference profiles (`skilling-socratic`, `skilling-synthesis`, `skilling-extraction-v2`).
+   - **Bedrock task defaults:** On Bedrock, all tasks (Socratic tutoring, KB synthesis, and flashcard extraction) default to `us.amazon.ergo-1.0` unless overridden in Settings or via `LLM_MODEL` / `LLM_MODEL_SOCRATIC` / `LLM_MODEL_EXTRACTION` / `LLM_MODEL_SYNTHESIS`. When default models are active, requests route through cost-tagged application inference profiles (`skilling-socratic-v2`, `skilling-synthesis-v2`, `skilling-extraction-v3`).
 
 ---
 
@@ -42,6 +42,7 @@ Because extraction writes answers from the model's own knowledge, use a strong m
 
 Skilling discovers `ACTIVE` US cross-region inference profiles dynamically via `bedrock:ListInferenceProfiles` and filters the dropdown to the foundation model families authorized in `infra/lib/appStack.ts` (`SkillingApiRuntimePolicy`):
 
+- `amazon.ergo-*` (default for Socratic, synthesis, and extraction; 5-minute prompt caching enabled)
 - `anthropic.claude-sonnet-*` (1-hour prompt caching enabled)
 - `anthropic.claude-haiku-*`
 - `amazon.nova-*` (5-minute prompt caching enabled: Pro, Lite, Micro, Premier)

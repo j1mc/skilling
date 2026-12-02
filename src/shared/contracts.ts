@@ -98,7 +98,7 @@ export type KbRevisionTrigger = z.infer<typeof KbRevisionTriggerSchema>;
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 
 export const DEFAULT_MODELS_BY_PROVIDER: Record<LLMProviderId, string> = {
-  bedrock: "us.anthropic.claude-sonnet-4-6",
+  bedrock: "us.amazon.ergo-1.0",
   openrouter: "anthropic/claude-sonnet-4.6",
   gemini: "gemini-2.5-pro",
   anthropic: "claude-sonnet-4-5",
@@ -107,11 +107,10 @@ export const DEFAULT_MODELS_BY_PROVIDER: Record<LLMProviderId, string> = {
 
 /**
  * Default Bedrock model for end-of-session flashcard extraction when no
- * per-task override is set. Extraction writes corrected answers from the
- * model's own knowledge, so it uses the same Sonnet tier as the tutor.
+ * per-task override is set. Uses Amazon Ergo 1.0 alongside tutoring and synthesis.
  */
 export const DEFAULT_BEDROCK_EXTRACTION_MODEL =
-  "us.anthropic.claude-sonnet-4-6";
+  "us.amazon.ergo-1.0";
 
 export const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
 

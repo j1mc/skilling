@@ -546,19 +546,19 @@ describe("Shared KB preservation & non-fatal post-session planning", () => {
     });
 
     const synthProfileArn =
-      "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/skilling-synthesis";
+      "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/skilling-synthesis-v2";
     const service = createLLMService(() => ({
       provider: "bedrock",
-      model: "us.anthropic.claude-sonnet-4-6",
+      model: "us.amazon.ergo-1.0",
       baseUrl: "",
       cloudMode: true,
       bedrockConfigured: true,
       bedrockProfileArns: {
         socratic:
-          "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/skilling-socratic",
+          "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/skilling-socratic-v2",
         synthesis: synthProfileArn,
         extraction:
-          "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/skilling-extraction-v2",
+          "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/skilling-extraction-v3",
       },
     }));
 

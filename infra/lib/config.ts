@@ -164,17 +164,17 @@ export function resolveSkillingConfig(scope: IConstruct): SkillingInfraConfig {
     bedrockSocraticModel: readRequiredString(
       scope,
       "skilling:bedrockSocraticModel",
-      "us.anthropic.claude-sonnet-4-6"
+      "us.amazon.ergo-1.0"
     ),
     bedrockSynthesisModel: readRequiredString(
       scope,
       "skilling:bedrockSynthesisModel",
-      "us.anthropic.claude-sonnet-4-6"
+      "us.amazon.ergo-1.0"
     ),
     bedrockExtractionModel: readRequiredString(
       scope,
       "skilling:bedrockExtractionModel",
-      "us.anthropic.claude-sonnet-4-6"
+      "us.amazon.ergo-1.0"
     ),
     allowedCognitoSub: readOptionalString(scope, "skilling:allowedCognitoSub"),
     originVerifySecret: readOptionalString(scope, "skilling:originVerifySecret"),

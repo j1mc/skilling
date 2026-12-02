@@ -175,6 +175,7 @@ export class SkillingAppStack extends Stack {
     });
 
     const bedrockFoundationResources = [
+      "arn:aws:bedrock:*::foundation-model/amazon.ergo-*",
       "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-*",
       "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-*",
       "arn:aws:bedrock:*::foundation-model/amazon.nova-*",
@@ -306,6 +307,7 @@ export class SkillingAppStack extends Stack {
       BEDROCK_PROFILE_SOCRATIC_ARN: stateful.socraticProfileArn,
       BEDROCK_PROFILE_SOCRATIC_TARGET_MODEL: config.bedrockSocraticModel,
       BEDROCK_PROFILE_SYNTHESIS_ARN: stateful.synthesisProfileArn,
+      BEDROCK_PROFILE_SYNTHESIS_TARGET_MODEL: config.bedrockSynthesisModel,
       BEDROCK_PROFILE_EXTRACTION_ARN: stateful.extractionProfileArn,
       BEDROCK_PROFILE_EXTRACTION_TARGET_MODEL: config.bedrockExtractionModel,
       SSM_PROVIDER_PATH_PREFIX: "/skilling/prod/providers",

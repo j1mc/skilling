@@ -269,6 +269,13 @@ describe("Bedrock Converse, 1h prompt caching, tool validation & zero-byte failo
     expect(SOCRATIC_STATIC_SYSTEM_PROMPT.length).toBeGreaterThanOrEqual(8000);
 
     expect(resolveBedrockCacheMode("us.anthropic.claude-sonnet-4-6")).toBe("1h");
+    expect(resolveBedrockCacheMode("us.amazon.ergo-1.0")).toBe("5m");
+    expect(
+      resolveBedrockCacheMode(
+        "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/skilling-socratic-v2",
+        { BEDROCK_PROFILE_SOCRATIC_TARGET_MODEL: "us.amazon.ergo-1.0" }
+      )
+    ).toBe("5m");
     expect(resolveBedrockCacheMode("us.amazon.nova-lite-v1:0")).toBe("5m");
     expect(resolveBedrockCacheMode("us.anthropic.claude-haiku-4-5-20251001-v1:0")).toBe("none");
     expect(resolveBedrockCacheMode("us.anthropic.claude-opus-4-6-v1")).toBe("none");
@@ -1245,6 +1252,28 @@ describe("Provider model catalog discovery & /api/settings/models", () => {
       async listBedrockInferenceProfiles() {
         return [
           {
+            inferenceProfileId: "us.amazon.ergo-1.0",
+            inferenceProfileName: "US Amazon Ergo 1.0",
+            status: "ACTIVE",
+            models: [
+              {
+                modelArn:
+                  "arn:aws:bedrock:us-east-1::foundation-model/amazon.ergo-1.0",
+              },
+            ],
+          },
+          {
+            inferenceProfileId: "global.amazon.ergo-1.0",
+            inferenceProfileName: "Global Amazon Ergo 1.0",
+            status: "ACTIVE",
+            models: [
+              {
+                modelArn:
+                  "arn:aws:bedrock:us-east-1::foundation-model/amazon.ergo-1.0",
+              },
+            ],
+          },
+          {
             inferenceProfileId: "us.anthropic.claude-sonnet-4-6",
             inferenceProfileName: "US Anthropic Claude Sonnet 4.6",
             status: "ACTIVE",
@@ -1367,6 +1396,7 @@ describe("Provider model catalog discovery & /api/settings/models", () => {
       expect(bedrockJson.source).toBe("live");
       const bedrockIds = bedrockJson.models.map((m) => m.id);
       expect(bedrockIds).toEqual([
+        "us.amazon.ergo-1.0",
         "us.anthropic.claude-sonnet-4-6",
         "us.amazon.nova-pro-v1:0",
         "us.deepseek.r1-v1:0",

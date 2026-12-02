@@ -17,6 +17,7 @@ const CATALOG_TTL_MS = 600_000;
 const FETCH_TIMEOUT_MS = 8_000;
 
 const ALLOWED_BEDROCK_PREFIXES = [
+  "amazon.ergo-",
   "anthropic.claude-sonnet-",
   "anthropic.claude-haiku-",
   "amazon.nova-",
@@ -35,9 +36,15 @@ const GEMINI_EXCLUDE_RE = /(?:embedding|imagen|veo|aqa|tts)/i;
 const CURATED_MODELS: Record<LLMProviderId, ModelOptionDto[]> = {
   bedrock: [
     {
+      id: "us.amazon.ergo-1.0",
+      label: "Amazon Ergo 1.0",
+      description: "Default Socratic, synthesis & extraction · 5m prompt cache",
+      recommended: true,
+    },
+    {
       id: "us.anthropic.claude-sonnet-4-6",
       label: "Claude Sonnet 4.6",
-      description: "Default Socratic & synthesis · 1h prompt cache",
+      description: "Socratic & synthesis · 1h prompt cache",
       recommended: true,
     },
     {
@@ -61,7 +68,7 @@ const CURATED_MODELS: Record<LLMProviderId, ModelOptionDto[]> = {
     {
       id: "us.amazon.nova-lite-v1:0",
       label: "Amazon Nova Lite",
-      description: "Default flashcard extraction · ultra-low cost",
+      description: "Ultra-low cost general & extraction · 5m prompt cache",
       recommended: true,
     },
     {

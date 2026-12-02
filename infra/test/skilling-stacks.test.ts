@@ -112,11 +112,24 @@ describe("Skilling CDK stacks & CloudFront SPA rewrite", () => {
       "SkillingManagedLoginBranding",
       "SkillingSpaBucket",
       "SkillingBackupBucket",
-      "SkillingSocraticProfile",
-      "SkillingSynthesisProfile",
-      "SkillingExtractionV2Profile",
+      "SkillingSocraticV2Profile",
+      "SkillingSynthesisV2Profile",
+      "SkillingExtractionV3Profile",
     ]) {
       expect(statefulJson.Resources[logicalId]).toBeDefined();
+    }
+
+    for (const profileId of [
+      "SkillingSocraticV2Profile",
+      "SkillingSynthesisV2Profile",
+      "SkillingExtractionV3Profile",
+    ]) {
+      const profileProps = statefulJson.Resources[profileId]?.Properties as {
+        ModelSource?: { CopyFrom?: unknown };
+      };
+      expect(JSON.stringify(profileProps.ModelSource?.CopyFrom)).toContain(
+        "us.amazon.ergo-1.0"
+      );
     }
 
     for (const retainedId of [
@@ -246,6 +259,8 @@ describe("Skilling CDK stacks & CloudFront SPA rewrite", () => {
     expect(apiPolicyText).toContain("dsql:DbConnect");
     expect(apiPolicyText).not.toContain("dsql:DbConnectAdmin");
     expect(apiPolicyText).toContain("bedrock:InvokeModelWithResponseStream");
+    expect(apiPolicyText).toContain("foundation-model/amazon.ergo-*");
+    expect(apiPolicyText).not.toContain("inference-profile/global.*");
     expect(apiPolicyText).toContain("bedrock:ListInferenceProfiles");
     expect(apiPolicyText).toContain("ssm:GetParametersByPath");
     expect(apiPolicyText).not.toContain("ssm:PutParameter");

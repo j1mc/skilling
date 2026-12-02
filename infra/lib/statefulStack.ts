@@ -332,13 +332,17 @@ export class SkillingStatefulStack extends Stack {
     }
 
     // Three tagged Bedrock Application Inference Profiles copying from regional us.* system profiles.
+    // Application inference profiles cannot change their source model in place (replacement + exported ARN),
+    // so each model migration ships as a new versioned profile. v1 profiles ("skilling-socratic",
+    // "skilling-synthesis") and v2 extraction ("skilling-extraction-v2") targeted Sonnet 4.6 before moving
+    // all tasks to Amazon Ergo 1.0 (us.amazon.ergo-1.0).
     const socraticProfile = new bedrock.CfnApplicationInferenceProfile(
       this,
-      "SkillingSocraticProfile",
+      "SkillingSocraticV2Profile",
       {
-        inferenceProfileName: "skilling-socratic",
+        inferenceProfileName: "skilling-socratic-v2",
         description:
-          "Cost-tagged Bedrock inference profile for interactive Skilling Socratic tutoring.",
+          "Cost-tagged Bedrock inference profile v2 for interactive Skilling Socratic tutoring with Amazon Ergo 1.0.",
         modelSource: {
           copyFrom: `arn:${this.partition}:bedrock:${this.region}:${this.account}:inference-profile/${config.bedrockSocraticModel}`,
         },
@@ -348,16 +352,16 @@ export class SkillingStatefulStack extends Stack {
         ],
       }
     );
-    socraticProfile.overrideLogicalId("SkillingSocraticProfile");
+    socraticProfile.overrideLogicalId("SkillingSocraticV2Profile");
     this.socraticProfileArn = socraticProfile.attrInferenceProfileArn;
 
     const synthesisProfile = new bedrock.CfnApplicationInferenceProfile(
       this,
-      "SkillingSynthesisProfile",
+      "SkillingSynthesisV2Profile",
       {
-        inferenceProfileName: "skilling-synthesis",
+        inferenceProfileName: "skilling-synthesis-v2",
         description:
-          "Cost-tagged Bedrock inference profile for Skilling knowledgebase article synthesis.",
+          "Cost-tagged Bedrock inference profile v2 for Skilling knowledgebase article synthesis with Amazon Ergo 1.0.",
         modelSource: {
           copyFrom: `arn:${this.partition}:bedrock:${this.region}:${this.account}:inference-profile/${config.bedrockSynthesisModel}`,
         },
@@ -367,20 +371,16 @@ export class SkillingStatefulStack extends Stack {
         ],
       }
     );
-    synthesisProfile.overrideLogicalId("SkillingSynthesisProfile");
+    synthesisProfile.overrideLogicalId("SkillingSynthesisV2Profile");
     this.synthesisProfileArn = synthesisProfile.attrInferenceProfileArn;
 
-    // Application inference profiles cannot change their source model in
-    // place (replacement + exported ARN), so a model change ships as a new
-    // versioned profile. v1 ("skilling-extraction", Nova Lite) was retired
-    // when extraction moved to Sonnet.
     const extractionProfile = new bedrock.CfnApplicationInferenceProfile(
       this,
-      "SkillingExtractionV2Profile",
+      "SkillingExtractionV3Profile",
       {
-        inferenceProfileName: "skilling-extraction-v2",
+        inferenceProfileName: "skilling-extraction-v3",
         description:
-          "Cost-tagged Bedrock inference profile for Skilling session flashcard extraction v2.",
+          "Cost-tagged Bedrock inference profile v3 for Skilling session flashcard extraction with Amazon Ergo 1.0.",
         modelSource: {
           copyFrom: `arn:${this.partition}:bedrock:${this.region}:${this.account}:inference-profile/${config.bedrockExtractionModel}`,
         },
@@ -390,7 +390,7 @@ export class SkillingStatefulStack extends Stack {
         ],
       }
     );
-    extractionProfile.overrideLogicalId("SkillingExtractionV2Profile");
+    extractionProfile.overrideLogicalId("SkillingExtractionV3Profile");
     this.extractionProfileArn = extractionProfile.attrInferenceProfileArn;
 
     // Optional managed AWS Backup plan for Aurora DSQL recovery points (disabled by default).

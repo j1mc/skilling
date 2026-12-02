@@ -191,15 +191,15 @@ describe("Flashcard extraction quality filter", () => {
 });
 
 describe("Flashcard extraction model defaults", () => {
-  it("defaults Bedrock extraction to Sonnet and routes it via the extraction profile", () => {
+  it("defaults Bedrock extraction to Amazon Ergo 1.0 and routes it via the extraction profile", () => {
     const db = openDatabase(":memory:");
     const env: NodeJS.ProcessEnv = { LLM_PROVIDER: "bedrock" };
     const cfg = resolveRuntimeLLMConfig(db, env, undefined, "extraction");
     expect(cfg.model).toBe(DEFAULT_BEDROCK_EXTRACTION_MODEL);
-    expect(DEFAULT_BEDROCK_EXTRACTION_MODEL).toMatch(/claude-sonnet/);
+    expect(DEFAULT_BEDROCK_EXTRACTION_MODEL).toBe("us.amazon.ergo-1.0");
 
     const profileArn =
-      "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/extraction-v2";
+      "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/extraction-v3";
     expect(
       resolveBedrockModelId(
         { ...cfg, bedrockProfileArns: { extraction: profileArn } },
@@ -207,7 +207,7 @@ describe("Flashcard extraction model defaults", () => {
         {}
       )
     ).toBe(profileArn);
-    // A user override to another model bypasses the Sonnet-backed profile.
+    // A user override to another model bypasses the Ergo-backed profile.
     expect(
       resolveBedrockModelId(
         {
