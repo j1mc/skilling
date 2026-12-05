@@ -336,7 +336,7 @@ export class SkillingAppStack extends Stack {
       forceDockerBundling: false,
     };
 
-    // Main VPC-less ARM64 Node 22 streaming API Lambda (< 600 KB gzipped ESM bundle).
+    // Main VPC-less ARM64 Node 22 streaming API Lambda (< 700 KB gzipped ESM bundle).
     this.apiFunction = new nodejs.NodejsFunction(this, "SkillingApiLambda", {
       projectRoot: repoRoot,
       depsLockFilePath: rootLockFile,

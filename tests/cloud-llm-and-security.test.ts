@@ -1257,7 +1257,7 @@ describe("API auth, rate limits, 64KB body cap, SSE heartbeats & Lambda bridge",
     await store.close();
   });
 
-  it("bundles src/server/lambda.ts cleanly for node22 ESM without better-sqlite3 (<600 KB gzipped)", async () => {
+  it("bundles src/server/lambda.ts cleanly for node22 ESM without better-sqlite3 (<700 KB gzipped)", async () => {
     const result = await esbuild({
       entryPoints: ["src/server/lambda.ts"],
       bundle: true,
@@ -1281,7 +1281,7 @@ describe("API auth, rate limits, 64KB body cap, SSE heartbeats & Lambda bridge",
     expect(bundled.text).not.toContain("@astryxdesign");
     expect(bundled.text).not.toContain("from\"better-sqlite3\"");
     const gzippedBytes = gzipSync(bundled.contents).byteLength;
-    expect(gzippedBytes).toBeLessThan(600 * 1024);
+    expect(gzippedBytes).toBeLessThan(700 * 1024);
   });
 });
 

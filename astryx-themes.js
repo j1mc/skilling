@@ -36,3 +36,7 @@ export const themes = {
 };
 
 export const defaultThemeSlug = "neutral";
+
+export const themeModes = {
+  "gothic": "dark",
+};
