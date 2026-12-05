@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import {
   CardTypeSchema,
   KbConceptBodySchema,
@@ -254,7 +254,7 @@ const KbPlanResultSchema = z.object({
 });
 
 function buildKbWriteEnvelopeSchema(entryType: KbEntryType) {
-  const bodySchema: z.ZodType<KbEntryBody, z.ZodTypeDef, unknown> =
+  const bodySchema: z.ZodType<KbEntryBody> =
     entryType === "task"
       ? KbTaskBodySchema
       : entryType === "concept"
@@ -515,7 +515,7 @@ export function createLLMService(
     systemPrompt: string;
     userContent: string;
     maxTokens: number;
-    schema: z.ZodType<T, z.ZodTypeDef, unknown>;
+    schema: z.ZodType<T>;
     configOverride?: ResolvedLLMConfig;
     callerSignal?: AbortSignal;
   }): Promise<T> {

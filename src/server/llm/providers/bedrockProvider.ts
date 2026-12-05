@@ -724,7 +724,7 @@ export const bedrockProvider: ProviderAdapter = {
   async generateJson<T>(
     config: ResolvedLLMConfig,
     request: ProviderPromptRequest,
-    schema: z.ZodType<T, z.ZodTypeDef, unknown>
+    schema: z.ZodType<T>
   ): Promise<T> {
     const client = getBedrockClient();
     const task = request.task ?? "extraction";

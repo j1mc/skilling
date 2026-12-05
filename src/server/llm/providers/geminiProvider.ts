@@ -49,7 +49,7 @@ export const geminiProvider: ProviderAdapter = {
   async generateJson<T>(
     config: ResolvedLLMConfig,
     request: ProviderPromptRequest,
-    schema: z.ZodType<T, z.ZodTypeDef, unknown>
+    schema: z.ZodType<T>
   ): Promise<T> {
     const ai = getGeminiClient(config);
     const response = await ai.models.generateContent({

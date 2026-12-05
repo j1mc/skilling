@@ -155,7 +155,7 @@ export function extractJsonString(raw: string): string {
 
 export function parseAndValidateJson<T>(
   raw: string,
-  schema: z.ZodType<T, z.ZodTypeDef, unknown>
+  schema: z.ZodType<T>
 ): T {
   const jsonText = extractJsonString(raw);
   let parsed: unknown;

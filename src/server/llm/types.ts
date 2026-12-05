@@ -255,7 +255,7 @@ export interface ProviderAdapter {
   generateJson<T>(
     config: ResolvedLLMConfig,
     request: ProviderPromptRequest,
-    schema: z.ZodType<T, z.ZodTypeDef, unknown>
+    schema: z.ZodType<T>
   ): Promise<T>;
   ping(config: ResolvedLLMConfig): Promise<{ model: string }>;
 }

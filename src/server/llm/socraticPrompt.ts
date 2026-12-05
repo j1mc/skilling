@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Tool } from "@aws-sdk/client-bedrock-runtime";
-import { z } from "zod";
+import * as z from "zod";
 import { TutorPhaseSchema } from "../../shared/contracts.js";
 import type { SocraticStreamEvent, SocraticTurnInput } from "./types.js";
 

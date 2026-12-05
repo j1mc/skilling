@@ -7,7 +7,7 @@ import {
 } from "@aws-sdk/client-bedrock-runtime";
 import { build as esbuild } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
-import { z } from "zod";
+import * as z from "zod";
 import { createAppHandler, createAppServer } from "../src/server/app.js";
 import { clearJwtVerifierCacheForTests } from "../src/server/auth/jwtVerifier.js";
 import { createRateLimiter } from "../src/server/auth/rateLimiter.js";

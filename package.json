@@ -51,7 +51,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.7",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@babel/core": "^8.1.2",
@@ -64,12 +64,12 @@
     "@types/pg": "^8.23.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^5.2.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "esbuild": "^0.28.2",
     "lightningcss": "^1.33.0",
     "tsx": "^4.23.15",
-    "typescript": "^5.9.3",
-    "vite": "^7.3.8",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.1",
     "vitest": "^3.2.7"
   }
 }

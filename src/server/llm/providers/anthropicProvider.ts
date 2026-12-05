@@ -55,7 +55,7 @@ export const anthropicProvider: ProviderAdapter = {
   async generateJson<T>(
     config: ResolvedLLMConfig,
     request: ProviderPromptRequest,
-    schema: z.ZodType<T, z.ZodTypeDef, unknown>
+    schema: z.ZodType<T>
   ): Promise<T> {
     const client = getAnthropicClient(config);
     const response = await client.messages.create(

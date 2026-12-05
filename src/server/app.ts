@@ -3,7 +3,8 @@ import http from "node:http";
 import net from "node:net";
 import type { Readable } from "node:stream";
 import type Database from "better-sqlite3";
-import { z, ZodError } from "zod";
+import * as z from "zod";
+import { ZodError } from "zod";
 import {
   CardStatusSchema,
   CloseSessionInputSchema,
