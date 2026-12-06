@@ -328,7 +328,7 @@ export class SkillingAppStack extends Stack {
     const sharedBundling: nodejs.BundlingOptions = {
       format: nodejs.OutputFormat.ESM,
       mainFields: ["module", "main"],
-      target: "node22",
+      target: "node26",
       minify: true,
       sourceMap: false,
       externalModules: ["better-sqlite3"],
@@ -336,13 +336,13 @@ export class SkillingAppStack extends Stack {
       forceDockerBundling: false,
     };
 
-    // Main VPC-less ARM64 Node 22 streaming API Lambda (< 700 KB gzipped ESM bundle).
+    // Main VPC-less ARM64 Node 26 streaming API Lambda (< 700 KB gzipped ESM bundle).
     this.apiFunction = new nodejs.NodejsFunction(this, "SkillingApiLambda", {
       projectRoot: repoRoot,
       depsLockFilePath: rootLockFile,
       entry: path.resolve(repoRoot, "src/server/lambda.ts"),
       handler: "handler",
-      runtime: lambda.Runtime.NODEJS_22_X,
+      runtime: lambda.Runtime.NODEJS_26_X,
       architecture: lambda.Architecture.ARM_64,
       memorySize: 512,
       timeout: Duration.seconds(120),
@@ -392,7 +392,7 @@ export class SkillingAppStack extends Stack {
       {
         entry: path.resolve(import.meta.dirname, "../lambda/circuitBreaker.ts"),
         handler: "handler",
-        runtime: lambda.Runtime.NODEJS_22_X,
+        runtime: lambda.Runtime.NODEJS_26_X,
         architecture: lambda.Architecture.ARM_64,
         memorySize: 128,
         timeout: Duration.seconds(15),
@@ -404,7 +404,7 @@ export class SkillingAppStack extends Stack {
         bundling: {
           format: nodejs.OutputFormat.ESM,
           mainFields: ["module", "main"],
-          target: "node22",
+          target: "node26",
           minify: true,
           sourceMap: false,
           forceDockerBundling: false,
@@ -459,7 +459,7 @@ export class SkillingAppStack extends Stack {
         depsLockFilePath: rootLockFile,
         entry: path.resolve(import.meta.dirname, "../lambda/backupExport.ts"),
         handler: "handler",
-        runtime: lambda.Runtime.NODEJS_22_X,
+        runtime: lambda.Runtime.NODEJS_26_X,
         architecture: lambda.Architecture.ARM_64,
         memorySize: 256,
         timeout: Duration.seconds(60),
@@ -475,18 +475,6 @@ export class SkillingAppStack extends Stack {
         bundling: sharedBundling,
       }
     );
-
-    for (const fn of [
-      this.apiFunction,
-      this.circuitBreakerFunction,
-      this.backupExportFunction,
-    ]) {
-      Validations.of(fn).acknowledge({
-        id: "AwsSolutions-L1",
-        reason:
-          "Node.js 22 LTS (nodejs22.x) is explicitly pinned per PLAN.md §1.5 and verified across unit and bundle suites.",
-      });
-    }
 
     const schedulerRole = new iam.Role(
       this,

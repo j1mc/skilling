@@ -207,12 +207,8 @@ export function createLambdaStreamHandler(
   return async (
     event: LambdaFunctionUrlEventV2,
     responseStream: LambdaResponseStream,
-    context?: unknown
+    _context?: unknown
   ): Promise<void> => {
-    if (context && typeof context === "object") {
-      (context as { callbackWaitsForEmptyEventLoop?: boolean }).callbackWaitsForEmptyEventLoop =
-        false;
-    }
     const runtime = awsRuntimeOverride ?? getGlobalAwsLambda();
     if (!runtime?.HttpResponseStream) {
       throw new Error(
