@@ -126,7 +126,7 @@ While chatting with the tutor in `/learn`, you can type (or click):
 
 ### What You Need
 
-- [Node.js](https://nodejs.org/) (version `22.13.0` or newer) and `npm`
+- [Node.js](https://nodejs.org/) (version `22.14.0` or newer; Node 26 LTS is used in CI and AWS Lambda) and `npm`
 - An API key from Google Gemini, Anthropic, OpenRouter, or OpenAI—or a free local model running via
   [Ollama](https://ollama.com/)
 

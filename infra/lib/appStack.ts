@@ -407,6 +407,8 @@ export class SkillingAppStack extends Stack {
           target: "node26",
           minify: true,
           sourceMap: false,
+          externalModules: [],
+          banner: ESM_CREATE_REQUIRE_BANNER,
           forceDockerBundling: false,
         },
       }
