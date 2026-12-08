@@ -124,3 +124,24 @@ jobs:
           npx cdk drift SkillingStatefulStack SkillingAppStack --fail \
             -c "skilling:alertEmail=$ALERT_EMAIL" \
             -c "skilling:githubRepository=$GITHUB_REPO"
+
+  docs-build-and-test:
+    name: Docs Tests & Starlight Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+
+      - name: Install docs dependencies
+        run: npm --prefix docs ci
+
+      - name: Run Starlight build verification tests
+        run: npm --prefix docs test
+
+      - name: Build Starlight documentation site
+        run: npm --prefix docs run build
