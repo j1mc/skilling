@@ -1,0 +1,48 @@
+---
+title: Skilling Documentation
+description: Guides for studying with Skilling and deploying locally or on AWS.
+template: splash
+hero:
+  tagline: Personal Socratic tutoring, automated misconception flashcards, and a structured Knowledgebase — run locally on SQLite or privately on AWS serverless infrastructure.
+  actions:
+    - text: Study Workflow Overview
+      link: /skilling/getting-started/overview/
+      icon: right-arrow
+      variant: primary
+    - text: Deploy Locally
+      link: /skilling/deployment/local/
+      icon: laptop
+      variant: secondary
+---
+
+import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+## Documentation Map
+
+<CardGrid>
+  <LinkCard
+    title="Study Workflow Overview"
+    description="Learn how /learn, /review, /kb, and /settings fit together, plus Socratic session commands."
+    href="/skilling/getting-started/overview/"
+  />
+  <LinkCard
+    title="Local Deployment"
+    description="Run Skilling on your computer with SQLite, Vite dev proxy, production builds, Ollama, and snapshot backups."
+    href="/skilling/deployment/local/"
+  />
+  <LinkCard
+    title="AWS Serverless Deployment"
+    description="Deploy SkillingStatefulStack and SkillingAppStack with Aurora DSQL, Cognito MFA, CloudFront OAC, and GitHub OIDC."
+    href="/skilling/deployment/aws/"
+  />
+  <LinkCard
+    title="Models, Providers & Credentials"
+    description="Configure Amazon Bedrock, OpenRouter, Gemini, Anthropic, OpenAI-compatible endpoints, and local Ollama."
+    href="/skilling/guides/models-and-providers/"
+  />
+  <LinkCard
+    title="Architecture & Operations Reference"
+    description="Inspect SQLite vs. DSQL modes, Cognito JWT & origin verification, rate limits, health probes, backups, and circuit breakers."
+    href="/skilling/reference/architecture-and-operations/"
+  />
+</CardGrid>

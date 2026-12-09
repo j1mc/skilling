@@ -1,0 +1,19 @@
+{
+  "name": "skilling-docs",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.14.0 || ^24.0.0 || >=26.0.0"
+  },
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "test": "node --test tests/starlight-build.test.mjs"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "~0.40.0",
+    "astro": "^6.4.0"
+  }
+}
