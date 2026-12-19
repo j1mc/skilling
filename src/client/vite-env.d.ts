@@ -5,7 +5,6 @@ interface ImportMetaEnv {
   readonly VITE_COGNITO_REDIRECT_URI?: string;
   readonly VITE_COGNITO_LOGOUT_URI?: string;
   readonly VITE_COGNITO_SCOPES?: string;
-  readonly VITE_ORIGIN_VERIFY_SECRET?: string;
   readonly [key: string]: string | boolean | undefined;
 }
 

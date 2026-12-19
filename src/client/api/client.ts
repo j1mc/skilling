@@ -103,7 +103,7 @@ export interface StreamSocraticOptions {
 export interface ApiClientOptions extends CognitoAuthDeps {
   baseUrl?: string;
   originVerifySecret?: string;
-  env?: CognitoAuthEnvLike & { VITE_ORIGIN_VERIFY_SECRET?: string };
+  env?: CognitoAuthEnvLike;
 }
 
 /**
@@ -124,17 +124,7 @@ export async function sha256Hex(payload: string): Promise<string> {
 function readOriginVerifySecret(
   options: ApiClientOptions
 ): string | undefined {
-  if (options.originVerifySecret?.trim()) {
-    return options.originVerifySecret.trim();
-  }
-  const fromOverride = options.env?.VITE_ORIGIN_VERIFY_SECRET?.trim();
-  if (fromOverride) {
-    return fromOverride;
-  }
-  if (typeof import.meta !== "undefined" && import.meta.env) {
-    return import.meta.env.VITE_ORIGIN_VERIFY_SECRET?.trim() || undefined;
-  }
-  return undefined;
+  return options.originVerifySecret?.trim() || undefined;
 }
 
 function resolveApiUrl(baseUrl: string | undefined, path: string): string {
