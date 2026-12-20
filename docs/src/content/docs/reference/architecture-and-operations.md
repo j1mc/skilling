@@ -21,6 +21,11 @@ Skilling shares one HTTP application core (`src/server/app.ts`) across local Nod
    - Local default (`SKILLING_AUTH_MODE` unset or `"none"`): Permits requests as `local-user`.
    - Cloud mode (`SKILLING_AUTH_MODE=cognito`): Verifies Cognito JWT access tokens (`x-skilling-authorization` or `Authorization: Bearer ...`) against `COGNITO_USER_POOL_ID` and `COGNITO_CLIENT_ID`, and optionally pins `ALLOWED_COGNITO_SUB`.
 
+Common `403 FORBIDDEN` responses from `jwtVerifier.ts`:
+
+- **`Invalid origin verification header.`** — `ORIGIN_VERIFY_SECRET` is set on the API Lambda, and the request either bypassed CloudFront or carried a mismatched `x-origin-verify` header.
+- **`Authenticated principal is not permitted.`** — The Cognito JWT verified cleanly, but its `sub` UUID does not match `ALLOWED_COGNITO_SUB` (check the user's `sub` in `SkillingUserPool` against the `ALLOWED_COGNITO_SUB` GitHub Actions repository variable).
+
 ## Rate Limiting & Streaming Concurrency
 
 `src/server/auth/rateLimiter.ts` enforces per-principal limits:

@@ -44,3 +44,25 @@ are allowed), and a blank line must separate subject from body. `core.hooksPath`
 points at `.githooks/` and `npm install` re-applies it via the `prepare` script,
 so a fresh clone or worktree is covered. Write the message wrapped at 72 rather
 than retrying: the hook prints the offending line numbers and lengths.
+
+## Repository Invariants
+
+- **Intentional toolchain setup:** `@typescript/typescript6` is intentionally kept
+  alongside `typescript` v7 in root `devDependencies` for `astryx doctor`
+  core-props checks. `npx --no-install astryx doctor --built src/client` in
+  `.github/workflows/ci.yml` and `.github/workflows/deploy.yml` is an intentional
+  JSX source-purity check asserted by `tests/docs-ci-contract.test.ts`.
+- **Never expose server secrets via `VITE_*`:** Vite inlines all `VITE_*` env
+  vars into the public browser bundle (`dist/`). Edge/origin secrets such as
+  `ORIGIN_VERIFY_SECRET` belong strictly in CDK/CloudFront/Lambda configuration,
+  never in the SPA build.
+- **CDK workspace & GitHub OIDC:** `infra/` has its own `package-lock.json` and
+  `cdk.json` — run `npm --prefix infra ci` and invoke `cdk` from `infra/`. Always
+  run `cdk diff` before `cdk deploy` against live stacks so omitted `-c` flags do
+  not drop live settings (`allowedCognitoSub`, `reservedConcurrency`,
+  `originVerifySecret`, CloudFront domain/distribution ID). Preserve paired
+  `skilling:githubRepositoryOwnerId` and `skilling:githubRepositoryId` when
+  updating GitHub OIDC roles, and prefer creating the
+  `token.actions.githubusercontent.com` OIDC provider outside CDK rather than
+  passing a one-off `-c skilling:createGithubOidcProvider=true` flag that
+  `.github/workflows/deploy.yml` would remove on the next deploy.
