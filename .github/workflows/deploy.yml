@@ -68,6 +68,8 @@ jobs:
           OPENAI_ALLOWED_HOSTS: ${{ vars.OPENAI_ALLOWED_HOSTS || '' }}
           ORIGIN_VERIFY_SECRET: ${{ secrets.ORIGIN_VERIFY_SECRET || '' }}
           GITHUB_REPO: ${{ github.repository }}
+          GITHUB_REPO_OWNER_ID: ${{ github.repository_owner_id }}
+          GITHUB_REPO_ID: ${{ github.repository_id }}
         run: |
           export AWS_PAGER=""
           PRIOR_OUTPUTS="$(aws cloudformation describe-stacks --stack-name SkillingAppStack --query 'Stacks[0].Outputs' --output json 2>/dev/null || echo '[]')"
@@ -99,6 +101,12 @@ jobs:
           fi
           if [[ -n "$ORIGIN_VERIFY_SECRET" ]]; then
             CTX_ARGS+=(-c "skilling:originVerifySecret=$ORIGIN_VERIFY_SECRET")
+          fi
+          if [[ -n "$GITHUB_REPO_OWNER_ID" && -n "$GITHUB_REPO_ID" ]]; then
+            CTX_ARGS+=(
+              -c "skilling:githubRepositoryOwnerId=$GITHUB_REPO_OWNER_ID"
+              -c "skilling:githubRepositoryId=$GITHUB_REPO_ID"
+            )
           fi
 
           npx cdk deploy SkillingStatefulStack SkillingAppStack \

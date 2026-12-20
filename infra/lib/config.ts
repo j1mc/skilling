@@ -23,6 +23,8 @@ export interface SkillingInfraConfig {
   originVerifySecret: string | null;
   openaiAllowedHosts: string | null;
   githubRepository: string | null;
+  githubRepositoryOwnerId: string | null;
+  githubRepositoryId: string | null;
   createGithubOidcProvider: boolean;
   enableAnomalyDetection: boolean;
 }
@@ -97,6 +99,55 @@ function readOptionalNonNegativeInt(
   return num;
 }
 
+function readOptionalNumericId(scope: IConstruct, key: string): string | null {
+  const raw = readRawContext(scope, key);
+  if (raw === undefined || raw === null) return null;
+  const value =
+    typeof raw === "number" && Number.isInteger(raw) && raw > 0
+      ? String(raw)
+      : typeof raw === "string"
+        ? raw.trim()
+        : null;
+  if (value === null) {
+    throw new Error(`Context "${key}" must be a numeric ID string or null.`);
+  }
+  if (value.length === 0) return null;
+  if (!/^\d+$/.test(value)) {
+    throw new Error(
+      `Context "${key}" must contain only digits (received "${value}").`
+    );
+  }
+  return value;
+}
+
+export function formatGitHubOidcRepositorySubject(
+  githubRepository: string,
+  ownerId: string | null,
+  repoId: string | null
+): string {
+  if (!ownerId && !repoId) {
+    return githubRepository;
+  }
+  if (!ownerId || !repoId) {
+    throw new Error(
+      `Both "skilling:githubRepositoryOwnerId" and "skilling:githubRepositoryId" must be set together (or both null).`
+    );
+  }
+  const parts = githubRepository.split("/");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw new Error(
+      `Context "skilling:githubRepository" must be in "owner/repo" format (received "${githubRepository}").`
+    );
+  }
+  const [owner, repoName] = parts;
+  if (owner.includes("@") || repoName.includes("@")) {
+    throw new Error(
+      `Do not include "@id" suffixes in "skilling:githubRepository" when "skilling:githubRepositoryOwnerId" and "skilling:githubRepositoryId" are set.`
+    );
+  }
+  return `${owner}@${ownerId}/${repoName}@${repoId}`;
+}
+
 export function resolveSkillingConfig(scope: IConstruct): SkillingInfraConfig {
   const region = readRequiredString(scope, "skilling:region", "us-east-1");
   const enableWaf = readBoolean(scope, "skilling:enableWaf", false);
@@ -142,6 +193,23 @@ export function resolveSkillingConfig(scope: IConstruct): SkillingInfraConfig {
     false
   );
 
+  const githubRepositoryOwnerId = readOptionalNumericId(
+    scope,
+    "skilling:githubRepositoryOwnerId"
+  );
+  const githubRepositoryId = readOptionalNumericId(
+    scope,
+    "skilling:githubRepositoryId"
+  );
+  if (
+    (githubRepositoryOwnerId && !githubRepositoryId) ||
+    (!githubRepositoryOwnerId && githubRepositoryId)
+  ) {
+    throw new Error(
+      `Both "skilling:githubRepositoryOwnerId" and "skilling:githubRepositoryId" must be set together (or both null).`
+    );
+  }
+
   return {
     region,
     enableWaf,
@@ -180,6 +248,8 @@ export function resolveSkillingConfig(scope: IConstruct): SkillingInfraConfig {
     originVerifySecret: readOptionalString(scope, "skilling:originVerifySecret"),
     openaiAllowedHosts: readOptionalString(scope, "skilling:openaiAllowedHosts"),
     githubRepository: readOptionalString(scope, "skilling:githubRepository"),
+    githubRepositoryOwnerId,
+    githubRepositoryId,
     createGithubOidcProvider: readBoolean(
       scope,
       "skilling:createGithubOidcProvider",

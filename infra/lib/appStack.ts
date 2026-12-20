@@ -20,7 +20,10 @@ import * as sns from "aws-cdk-lib/aws-sns";
 import * as snsSubscriptions from "aws-cdk-lib/aws-sns-subscriptions";
 import * as wafv2 from "aws-cdk-lib/aws-wafv2";
 import type { Construct } from "constructs";
-import type { SkillingInfraConfig } from "./config.js";
+import {
+  formatGitHubOidcRepositorySubject,
+  type SkillingInfraConfig,
+} from "./config.js";
 import type { SkillingStatefulStack } from "./statefulStack.js";
 
 const SSM_CIRCUIT_BREAKER_PARAM = "/skilling/prod/runtime/circuit-open";
@@ -1236,7 +1239,11 @@ export class SkillingAppStack extends Stack {
 
     // Optional Keyless GitHub Actions OIDC roles for PR diff + production deploy.
     if (config.githubRepository) {
-      const repo = config.githubRepository;
+      const repo = formatGitHubOidcRepositorySubject(
+        config.githubRepository,
+        config.githubRepositoryOwnerId,
+        config.githubRepositoryId
+      );
       const oidcProviderArn = `arn:${this.partition}:iam::${this.account}:oidc-provider/token.actions.githubusercontent.com`;
       const oidcProvider = config.createGithubOidcProvider
         ? new iam.OpenIdConnectProvider(this, "GitHubActionsOidcProvider", {

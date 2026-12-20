@@ -417,6 +417,64 @@ describe("Skilling CDK stacks & CloudFront SPA rewrite", () => {
     });
   });
 
+  it("formats immutable GitHub OIDC sub claims when owner and repository IDs are provided", () => {
+    const { app, appStack, nagChecks } = buildStacks({
+      "skilling:githubRepository": "j1mc/skilling",
+      "skilling:githubRepositoryOwnerId": "718362",
+      "skilling:githubRepositoryId": "1468085127",
+    });
+
+    const nagReport = nagChecks.validateScope(app);
+    expect(nagReport.violations).toEqual([]);
+    expect(nagReport.success).toBe(true);
+    expect(() => app.synth()).not.toThrow();
+
+    const appTemplate = Template.fromStack(appStack);
+    appTemplate.hasResourceProperties("AWS::IAM::Role", {
+      RoleName: "SkillingGitHubDeployRole",
+      AssumeRolePolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: "sts:AssumeRoleWithWebIdentity",
+            Condition: {
+              StringEquals: {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub":
+                  "repo:j1mc@718362/skilling@1468085127:environment:production",
+              },
+            },
+          }),
+        ]),
+      },
+    });
+    appTemplate.hasResourceProperties("AWS::IAM::Role", {
+      RoleName: "SkillingGitHubDiffRole",
+      AssumeRolePolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: "sts:AssumeRoleWithWebIdentity",
+            Condition: {
+              StringEquals: {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+              },
+              StringLike: {
+                "token.actions.githubusercontent.com:sub":
+                  "repo:j1mc@718362/skilling@1468085127:*",
+              },
+            },
+          }),
+        ]),
+      },
+    });
+
+    expect(() =>
+      buildStacks({
+        "skilling:githubRepository": "j1mc/skilling",
+        "skilling:githubRepositoryOwnerId": "718362",
+      })
+    ).toThrow(/githubRepositoryOwnerId.*githubRepositoryId/);
+  });
+
   it("rewrites extensionless SPA routes to /index.html while preserving API, asset, dotted, and non-GET requests", () => {
     const rewrite = loadSpaRewriteHandler();
 

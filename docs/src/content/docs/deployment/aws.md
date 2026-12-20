@@ -55,6 +55,7 @@ Defaults live in `infra/cdk.json` and are parsed in `infra/lib/config.ts`:
 | `skilling:region` | `us-east-1` | Target AWS region |
 | `skilling:alertEmail` | `owner@example.com` | Email for SNS alarms, AWS Budgets, and Cost Anomaly Detection |
 | `skilling:githubRepository` | `null` | `owner/repo` to provision `SkillingGitHubDeployRole` and `SkillingGitHubDiffRole` |
+| `skilling:githubRepositoryOwnerId` / `skilling:githubRepositoryId` | `null` | Optional immutable numeric GitHub owner & repo IDs for OIDC `sub` claims (`repo:owner@ownerId/repo@repoId:...`, must be set together) |
 | `skilling:createGithubOidcProvider` | `false` | Set `true` if `token.actions.githubusercontent.com` OIDC provider does not yet exist in IAM |
 | `skilling:customDomain` / `skilling:hostedZoneId` | `null` | Optional Route 53 alias + ACM TLS certificate (must be set together) |
 | `skilling:allowedCognitoSub` | `null` | Restrict API access to a single Cognito `sub` UUID |

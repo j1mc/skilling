@@ -89,6 +89,8 @@ jobs:
           HAS_OVERRIDE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'allow-stateful-replacement') }}
           ALERT_EMAIL: ${{ vars.SKILLING_ALERT_EMAIL || 'owner@example.com' }}
           GITHUB_REPO: ${{ github.repository }}
+          GITHUB_REPO_OWNER_ID: ${{ github.repository_owner_id }}
+          GITHUB_REPO_ID: ${{ github.repository_id }}
         run: |
           export AWS_PAGER=""
           APP_OUTPUTS="$(aws cloudformation describe-stacks --stack-name SkillingAppStack --query 'Stacks[0].Outputs' --output json 2>/dev/null || echo '[]')"
@@ -96,6 +98,12 @@ jobs:
           DIST_ID="$(printf '%s' "$APP_OUTPUTS" | node -e "const o=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log((o.find(x=>x.OutputKey==='CloudFrontDistributionId')||{}).OutputValue||'');")"
 
           CTX_ARGS=(-c "skilling:alertEmail=$ALERT_EMAIL" -c "skilling:githubRepository=$GITHUB_REPO")
+          if [[ -n "$GITHUB_REPO_OWNER_ID" && -n "$GITHUB_REPO_ID" ]]; then
+            CTX_ARGS+=(
+              -c "skilling:githubRepositoryOwnerId=$GITHUB_REPO_OWNER_ID"
+              -c "skilling:githubRepositoryId=$GITHUB_REPO_ID"
+            )
+          fi
           if [[ -n "$CF_DOMAIN" ]]; then
             CTX_ARGS+=(-c "skilling:cloudfrontDomain=$CF_DOMAIN")
           fi
@@ -119,11 +127,18 @@ jobs:
         env:
           ALERT_EMAIL: ${{ vars.SKILLING_ALERT_EMAIL || 'owner@example.com' }}
           GITHUB_REPO: ${{ github.repository }}
+          GITHUB_REPO_OWNER_ID: ${{ github.repository_owner_id }}
+          GITHUB_REPO_ID: ${{ github.repository_id }}
         run: |
           export AWS_PAGER=""
-          npx cdk drift SkillingStatefulStack SkillingAppStack --fail \
-            -c "skilling:alertEmail=$ALERT_EMAIL" \
-            -c "skilling:githubRepository=$GITHUB_REPO"
+          CTX_ARGS=(-c "skilling:alertEmail=$ALERT_EMAIL" -c "skilling:githubRepository=$GITHUB_REPO")
+          if [[ -n "$GITHUB_REPO_OWNER_ID" && -n "$GITHUB_REPO_ID" ]]; then
+            CTX_ARGS+=(
+              -c "skilling:githubRepositoryOwnerId=$GITHUB_REPO_OWNER_ID"
+              -c "skilling:githubRepositoryId=$GITHUB_REPO_ID"
+            )
+          fi
+          npx cdk drift SkillingStatefulStack SkillingAppStack --fail "${CTX_ARGS[@]}"
 
   docs-build-and-test:
     name: Docs Tests & Starlight Build
