@@ -50,6 +50,15 @@ jobs:
           npm test
           npx cdk synth --strict --quiet
 
+      - name: Verify AWS_DEPLOY_ROLE_ARN is configured
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          if [[ -z "$AWS_DEPLOY_ROLE_ARN" ]]; then
+            echo "::error::AWS_DEPLOY_ROLE_ARN GitHub Actions variable is not set. Configure it under Settings -> Secrets and variables -> Actions -> Variables."
+            exit 1
+          fi
+
       - name: Configure AWS credentials via GitHub OIDC
         uses: aws-actions/configure-aws-credentials@v6
         with:
