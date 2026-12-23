@@ -161,6 +161,25 @@ are saved locally in `./data/skilling.db`.
 
 ---
 
+## Deploy to AWS
+
+This creates a private copy in your own AWS account, which costs money to run. You need an AWS
+account with administrator access, [AWS CLI v2](https://aws.amazon.com/cli/), and Node.js as above.
+
+```bash
+git clone https://github.com/j1mc/skilling.git
+cd skilling
+npm ci
+aws login
+npm run deploy:aws -- --email you@yourdomain.com
+```
+
+The command checks your account, asks you to confirm, deploys, and prints your app's address. It
+emails you a temporary password for your first sign-in. See the
+[AWS deployment guide](docs/src/content/docs/deployment/aws.md) for options.
+
+---
+
 ## Helpful Commands & Further Reading
 
 | Command | Description |
@@ -177,10 +196,7 @@ are saved locally in `./data/skilling.db`.
 - **Setting up AI models & providers:** See
   [docs/models-and-providers.md](docs/models-and-providers.md) for configuring Gemini, Anthropic,
   OpenRouter, OpenAI, local Ollama, or Amazon Bedrock.
-- **Hosting on AWS (optional):** The [infra/](infra/) folder contains AWS CDK templates for running
-  a private serverless deployment. Run
-  [infra/scripts/predeploy-check.sh](infra/scripts/predeploy-check.sh) before deploying for the
-  first time.
+- **Hosting on AWS (optional):** See [Deploy to AWS](#deploy-to-aws) below.
 - **Git commits:** [.githooks/commit-msg](.githooks/commit-msg) checks that commit messages wrap at
   72 characters.
 

@@ -13,6 +13,7 @@
     "test": "vitest run",
     "doctor": "npx --no-install astryx doctor --built dist",
     "db:migrate:dsql": "tsx src/server/db/migrateDsqlCli.ts",
+    "deploy:aws": "tsx scripts/deploy-aws.ts",
     "db:export": "tsx src/server/db/snapshotCli.ts export",
     "db:import-snapshot": "tsx src/server/db/snapshotCli.ts import",
     "prepare": "git config core.hooksPath .githooks || true"

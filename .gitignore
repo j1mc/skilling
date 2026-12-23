@@ -5,3 +5,4 @@ data
 .env.local
 *.tsbuildinfo
 cdk.out
+deploy.aws.json
